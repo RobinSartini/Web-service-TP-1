@@ -98,3 +98,13 @@ test('rate limit : 429 avec Retry-After au-delà de 60/min sans bloquer un autre
   const other = await call('/v1/orders/1', {}, '5.6.7.8');
   assert.equal(other.status, 200);
 });
+
+test('transaction en échec : ROLLBACK, la base reste utilisable', async () => {
+  const { insertPayment } = await import('../src/queries.ts');
+  insertPayment(10, 'cle-rollback-1', 100);
+  // order_id est UNIQUE dans payments : le 2e paiement de la commande 10 échoue
+  assert.throws(() => insertPayment(10, 'cle-rollback-2', 100));
+  assert.equal(db.isTransaction, false);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payments WHERE order_id = 10').get()?.n, 1);
+  assert.equal((await post('/v1/orders/11/payments', {}, { 'Idempotency-Key': 'cle-rollback-3' })).status, 201);
+});
