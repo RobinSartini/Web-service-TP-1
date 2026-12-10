@@ -1,0 +1,88 @@
+import { DatabaseSync } from 'node:sqlite';
+import { scryptSync, randomBytes } from 'node:crypto';
+
+export const db = new DatabaseSync(process.env.DB_PATH ?? 'miamzy.db');
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    first_name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    phone TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS restaurants (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    city TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS dishes (
+    id INTEGER PRIMARY KEY,
+    restaurant_id INTEGER NOT NULL REFERENCES restaurants(id),
+    name TEXT NOT NULL,
+    price_cents INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    restaurant_id INTEGER NOT NULL REFERENCES restaurants(id),
+    status TEXT NOT NULL,
+    total_cents INTEGER NOT NULL,
+    discount_cents INTEGER NOT NULL DEFAULT 0,
+    promo_code TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS order_items (
+    order_id INTEGER NOT NULL REFERENCES orders(id),
+    dish_id INTEGER NOT NULL REFERENCES dishes(id),
+    quantity INTEGER NOT NULL,
+    unit_price_cents INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS payments (
+    id INTEGER PRIMARY KEY,
+    order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id),
+    idempotency_key TEXT NOT NULL UNIQUE,
+    amount_cents INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+`);
+
+if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) seed();
+
+function seed() {
+  const names = ['Léa', 'Samir', 'Tom', 'Sarah', 'Karim', 'Inès', 'Hugo', 'Chloé', 'Yanis', 'Emma'];
+  const cities = ['Nantes', 'Lyon', 'Paris', 'Lille'];
+  const dishNames = ['Burger', 'Pizza', 'Salade', 'Ramen', 'Tacos'];
+  const pick = <T>(a: T[]): T => a[Math.floor(Math.random() * a.length)];
+  const now = Date.now();
+
+  db.exec('BEGIN');
+  const addUser = db.prepare('INSERT INTO users VALUES (?, ?, ?, ?, ?, ?)');
+  for (let i = 1; i <= 20; i++) {
+    const salt = randomBytes(16).toString('hex');
+    const hash = `${salt}:${scryptSync(`motdepasse${i}`, salt, 32).toString('hex')}`;
+    addUser.run(i, pick(names), `user${i}@miamzy.test`, `06 00 00 00 ${String(i).padStart(2, '0')}`, hash, new Date(now).toISOString());
+  }
+
+  const addResto = db.prepare('INSERT INTO restaurants VALUES (?, ?, ?)');
+  const addDish = db.prepare('INSERT INTO dishes (restaurant_id, name, price_cents) VALUES (?, ?, ?)');
+  for (let r = 1; r <= 20; r++) {
+    addResto.run(r, `Restaurant ${r}`, pick(cities));
+    for (const d of dishNames) addDish.run(r, d, 800 + Math.floor(Math.random() * 1200));
+  }
+
+  const dishesOf = db.prepare('SELECT id, price_cents FROM dishes WHERE restaurant_id = ?');
+  type Dish = { id: number; price_cents: number };
+  const addOrder = db.prepare('INSERT INTO orders (user_id, restaurant_id, status, total_cents, created_at) VALUES (?, ?, ?, ?, ?)');
+  const addItem = db.prepare('INSERT INTO order_items VALUES (?, ?, ?, ?)');
+  for (let o = 0; o < 5000; o++) {
+    const restaurantId = 1 + (o % 20);
+    const dish = pick(dishesOf.all(restaurantId) as Dish[]);
+    const quantity = 1 + Math.floor(Math.random() * 3);
+    const createdAt = new Date(now - (5000 - o) * 600_000).toISOString();
+    const { lastInsertRowid } = addOrder.run(1 + (o % 20), restaurantId, 'pending', dish.price_cents * quantity, createdAt);
+    addItem.run(lastInsertRowid, dish.id, quantity, dish.price_cents);
+  }
+  db.exec('COMMIT');
+}

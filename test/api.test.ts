@@ -1,0 +1,100 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+process.env.DB_PATH = ':memory:';
+const { app } = await import('../src/app.ts');
+const { db } = await import('../src/db.ts');
+
+let ipCounter = 0;
+const call = (path: string, init: RequestInit = {}, ip = `10.0.0.${++ipCounter}`) =>
+  app.request(path, init, { incoming: { socket: { remoteAddress: ip } } } as never);
+const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+  call(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+const dishOf = (restaurantId: number) => db.prepare('SELECT id, price_cents FROM dishes WHERE restaurant_id = ? LIMIT 1').get(restaurantId) as { id: number; price_cents: number };
+
+test('double paiement : 3 envois avec la même clé = 1 seul paiement, 3 réponses identiques', async () => {
+  const responses: Response[] = [];
+  for (let i = 0; i < 3; i++) responses.push(await post('/v1/orders/1/payments', {}, { 'Idempotency-Key': 'cle-test-1' }));
+  const bodies = await Promise.all(responses.map((r) => r.json()));
+  assert.deepEqual(responses.map((r) => r.status), [201, 201, 201]);
+  assert.deepEqual(bodies[1], bodies[0]);
+  assert.deepEqual(bodies[2], bodies[0]);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payments WHERE order_id = 1').get()?.n, 1);
+
+  const other = await post('/v1/orders/2/payments', {}, { 'Idempotency-Key': 'cle-test-2' });
+  assert.equal(other.status, 201);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payments').get()?.n, 2);
+
+  const noKey = await post('/v1/orders/3/payments', {});
+  assert.equal(noKey.status, 400);
+  assert.equal((await noKey.json()).error.code, 'IDEMPOTENCY_KEY_REQUIRED');
+});
+
+test('liste plafonnée : 100 000 demandés, jamais plus de 100, et page suivante', async () => {
+  const big = await (await call('/v1/orders?limit=100000')).json();
+  assert.equal(big.data.length, 100);
+
+  const first = await (await call('/v1/orders')).json();
+  assert.equal(first.data.length, 20);
+  const next = await (await call(`/v1/orders?cursor=${first.nextCursor}`)).json();
+  assert.equal(next.data[0].id, first.data.at(-1).id + 1);
+
+  const negative = await (await call('/v1/orders?limit=-5')).json();
+  assert.equal(negative.data.length, 1);
+});
+
+test('profil sans fuite : ni e-mail, ni téléphone, ni mot de passe, même via une commande', async () => {
+  const profile = await (await call('/v1/users/1')).json();
+  assert.deepEqual(Object.keys(profile).sort(), ['createdAt', 'firstName', 'id']);
+
+  const order = await (await call('/v1/orders/1')).json();
+  assert.deepEqual(Object.keys(order.user).sort(), ['firstName', 'id']);
+});
+
+test('404 sur une commande inexistante, au format d\'erreur commun', async () => {
+  const res = await call('/v1/orders/999999');
+  assert.equal(res.status, 404);
+  assert.deepEqual(Object.keys(await res.json()), ['error']);
+});
+
+test('erreurs de création : JSON illisible = 400, panier vide = 422, même forme', async () => {
+  const badJson = await post('/v1/restaurants/1/orders', '{ pas du json');
+  assert.equal(badJson.status, 400);
+  const empty = await post('/v1/restaurants/1/orders', { userId: 1, items: [] });
+  assert.equal(empty.status, 422);
+  for (const body of [await badJson.json(), await empty.json()]) {
+    assert.deepEqual(Object.keys(body.error).sort(), ['code', 'message']);
+  }
+});
+
+test('création : 201 + Location, et le code promo réduit le prix sans changer la commande normale', async () => {
+  const dish = dishOf(1);
+  const items = [{ dishId: dish.id, quantity: 2 }];
+
+  const normal = await post('/v1/restaurants/1/orders', { userId: 1, items });
+  assert.equal(normal.status, 201);
+  assert.match(normal.headers.get('Location') ?? '', /^\/v1\/orders\/\d+$/);
+  const normalBody = await normal.json();
+  assert.equal(normalBody.totalCents, dish.price_cents * 2);
+  assert.equal(normalBody.discountCents, 0);
+
+  const promo = await (await post('/v1/restaurants/1/orders', { userId: 1, items, promoCode: 'BIENVENUE10' })).json();
+  assert.equal(promo.totalCents, dish.price_cents * 2 - Math.round(dish.price_cents * 2 * 0.1));
+
+  const unknown = await post('/v1/restaurants/1/orders', { userId: 1, items, promoCode: 'FAUX' });
+  assert.equal(unknown.status, 422);
+  assert.equal((await post('/v1/restaurants/1/orders', { userId: 1, items, promoCode: 'toString' })).status, 422);
+});
+
+test('rate limit : 429 avec Retry-After au-delà de 60/min sans bloquer un autre client', async () => {
+  const statuses: number[] = [];
+  for (let i = 0; i < 70; i++) statuses.push((await call('/v1/orders/1', {}, '1.2.3.4')).status);
+  assert.equal(statuses.filter((s) => s === 200).length, 60);
+  assert.equal(statuses.filter((s) => s === 429).length, 10);
+
+  const blocked = await call('/v1/orders/1', {}, '1.2.3.4');
+  assert.ok(Number(blocked.headers.get('Retry-After')) > 0);
+
+  const other = await call('/v1/orders/1', {}, '5.6.7.8');
+  assert.equal(other.status, 200);
+});
