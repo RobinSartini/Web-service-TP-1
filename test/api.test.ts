@@ -255,7 +255,7 @@ test('livreur et admin : le livreur ne voit que ses livraisons, l\'admin voit to
   assert.equal((await get(courier, `/v1/orders/${delivered.id}`)).status, 200);
   assert.equal((await get(courier, `/v1/orders/${notDelivered.id}`)).status, 404);
   const courierIds = (await (await get(courier, '/v1/orders?limit=100')).json()).data.map((o: { id: number }) => o.id);
-  const outsideScope = db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE id IN (${courierIds.join(',')}) AND courier_id IS NOT 19`).get()?.n;
+  const outsideScope = db.prepare('SELECT COUNT(*) AS n FROM orders WHERE id IN (SELECT value FROM json_each(?)) AND courier_id IS NOT 19').get(JSON.stringify(courierIds))?.n;
   assert.equal(outsideScope, 0);
 
   assert.equal((await get(admin, `/v1/orders/${notDelivered.id}`)).status, 200);
@@ -415,4 +415,38 @@ test('statut de commande inconnu = 422, la commande ne change pas', async () => 
     assert.equal((await res.json()).error.code, 'INVALID_STATUS');
   }
   assert.equal((db.prepare('SELECT status FROM orders WHERE id = ?').get(order.id) as { status: string }).status, 'paid');
+});
+
+test('recherche : ?q=piz renvoie les pizzerias, sans tenir compte de la casse', async () => {
+  const search = async (q: string) => (await (await call(`/v1/restaurants?q=${encodeURIComponent(q)}`)).json()).data as { id: number; name: string; city: string }[];
+  const expected = (db.prepare("SELECT id FROM restaurants WHERE lower(name) LIKE '%piz%' ORDER BY id").all() as { id: number }[]).map((r) => r.id);
+  assert.ok(expected.length >= 3);
+
+  for (const q of ['piz', 'PIZ', '  Piz  ']) {
+    const data = await search(q);
+    assert.deepEqual(data.map((r) => r.id), expected, q);
+    assert.ok(data.every((r) => /piz/i.test(r.name)));
+    assert.deepEqual(Object.keys(data[0]).sort(), ['city', 'id', 'name']);
+  }
+});
+
+test('recherche : une injection SQL ou un joker LIKE ne renvoie rien, la table est intacte', async () => {
+  const search = (q: string) => call(`/v1/restaurants?q=${encodeURIComponent(q)}`);
+  const total = () => db.prepare('SELECT COUNT(*) AS n FROM restaurants').get()?.n;
+  assert.equal(total(), 20);
+
+  for (const q of ["' OR '1'='1", "%' OR 1=1 --", "x'; DROP TABLE restaurants; --", '%', '_', '\\']) {
+    const res = await search(q);
+    assert.equal(res.status, 200, q);
+    assert.deepEqual((await res.json()).data, [], q);
+  }
+  assert.equal(total(), 20);
+
+  for (const q of ['', '   ', 'a'.repeat(51)]) {
+    const res = await search(q);
+    assert.equal(res.status, 422, JSON.stringify(q));
+    assert.equal((await res.json()).error.code, 'INVALID_QUERY');
+  }
+  assert.equal((await call('/v1/restaurants')).status, 422);
+  assert.equal((await raw('/v1/restaurants?q=piz')).status, 401);
 });

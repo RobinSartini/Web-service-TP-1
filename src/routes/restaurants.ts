@@ -2,12 +2,20 @@ import { Hono } from "hono";
 import * as q from "../queries.ts";
 import type { Dish } from "../queries.ts";
 import { fail, type Env } from "../http.ts";
-import { parseNewOrder } from "../validation.ts";
+import { parseNewOrder, parseSearch } from "../validation.ts";
 import { getOrder } from "./orders.ts";
 
 const PROMOS: Record<string, number> = { BIENVENUE10: 10 };
+const SEARCH_MAX = 20;
 
 export const restaurants = new Hono<Env>();
+
+restaurants.get("/", (c) => {
+  const input = parseSearch(c.req.query("q"));
+  if ("error" in input)
+    return fail(c, 422, input.error.code, input.error.message);
+  return c.json({ data: q.searchRestaurants(input.q, SEARCH_MAX) });
+});
 
 restaurants.post("/:id{[0-9]+}/orders", async (c) => {
   const restaurantId = Number(c.req.param("id"));

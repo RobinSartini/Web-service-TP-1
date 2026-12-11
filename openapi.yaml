@@ -119,6 +119,38 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "429": { $ref: "#/components/responses/RateLimited" }
 
+  /restaurants:
+    get:
+      summary: Chercher des restaurants par nom
+      description: |
+        Renvoie les restaurants dont le nom contient `q`, sans tenir compte de la casse, 20 au plus, triés par identifiant.
+        `q` est comparé comme du texte : `%`, `_` ou une apostrophe ne sont jamais interprétés.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Texte cherché dans le nom, espaces de début et de fin retirés
+          schema: { type: string, minLength: 1, maxLength: 50, example: piz }
+      responses:
+        "200":
+          description: Les restaurants trouvés, éventuellement aucun
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    maxItems: 20
+                    items: { $ref: "#/components/schemas/Restaurant" }
+        "422":
+          description: "INVALID_QUERY : q absent, vide ou de plus de 50 caractères"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
   /restaurants/{id}/orders:
     post:
       summary: Créer une commande dans un restaurant
@@ -429,6 +461,14 @@ components:
         id: { type: integer, example: 1 }
         firstName: { type: string, example: Léa }
         createdAt: { type: string, format: date-time }
+
+    Restaurant:
+      type: object
+      required: [id, name, city]
+      properties:
+        id: { type: integer, example: 1 }
+        name: { type: string, example: Pizzeria Napoli }
+        city: { type: string, example: Nantes }
 
     OrderSummary:
       type: object

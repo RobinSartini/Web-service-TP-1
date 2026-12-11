@@ -140,6 +140,13 @@ export function parseStatusUpdate(
   return { status: status as (typeof ORDER_STATUSES)[number] };
 }
 
+export function parseSearch(q: unknown): Result<{ q: string }> {
+  const text = typeof q === "string" ? q.trim() : "";
+  if (!text || text.length > 50)
+    return invalid("INVALID_QUERY", "q doit contenir de 1 à 50 caractères");
+  return { q: text };
+}
+
 export function parseProfileUpdate(
   body: unknown,
 ): Result<{ firstName?: string; phone?: string }> {

@@ -10,6 +10,7 @@ export const PERMISSIONS: Record<string, Role[] | "public"> = {
   "GET /v1/orders/:id{[0-9]+}": ALL,
   "PATCH /v1/orders/:id{[0-9]+}": ["livreur", "admin"],
   "POST /v1/orders/:id{[0-9]+}/payments": ["client"],
+  "GET /v1/restaurants": ALL,
   "POST /v1/restaurants/:id{[0-9]+}/orders": ["client"],
   "GET /v1/users/:id{[0-9]+}": ALL,
   "PATCH /v1/users/:id{[0-9]+}": ALL,

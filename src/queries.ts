@@ -63,6 +63,17 @@ export function listOrders(cursor: number, limit: number, user: AuthUser) {
     .all(cursor, ...params, limit);
 }
 
+export const searchRestaurants = (name: string, limit: number) =>
+  db
+    .prepare(
+      "SELECT id, name, city FROM restaurants WHERE name LIKE '%' || ? || '%' ESCAPE '\\' ORDER BY id LIMIT ?",
+    )
+    .all(name.replace(/[\\%_]/g, "\\$&"), limit) as {
+    id: number;
+    name: string;
+    city: string;
+  }[];
+
 export const restaurantExists = (id: number) =>
   !!db.prepare("SELECT 1 FROM restaurants WHERE id = ?").get(id);
 

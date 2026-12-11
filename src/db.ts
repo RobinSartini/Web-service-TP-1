@@ -85,6 +85,28 @@ function seed() {
     "Emma",
   ];
   const cities = ["Nantes", "Lyon", "Paris", "Lille"];
+  const restaurantNames = [
+    "Pizzeria Napoli",
+    "Burger Factory",
+    "Sushi Kaiten",
+    "La Bella PIZZA",
+    "Tacos Loco",
+    "Le Bistrot Nantais",
+    "Wok Express",
+    "Pizzeria du Port",
+    "Crêperie Ty Breizh",
+    "Curry Palace",
+    "Green Salad",
+    "Le Petit Grill",
+    "Ramen Shokudo",
+    "Kebab du Marché",
+    "Pizza Roma",
+    "Poké Bowl Café",
+    "La Trattoria",
+    "Chez Fatou",
+    "Saveurs du Liban",
+    "Bagel Corner",
+  ];
   const dishNames = ["Burger", "Pizza", "Salade", "Ramen", "Tacos"];
   const pick = <T>(a: T[]): T => a[Math.floor(Math.random() * a.length)];
   const now = Date.now();
@@ -113,7 +135,7 @@ function seed() {
     "INSERT INTO dishes (restaurant_id, name, price_cents) VALUES (?, ?, ?)",
   );
   for (let r = 1; r <= 20; r++) {
-    addResto.run(r, `Restaurant ${r}`, pick(cities));
+    addResto.run(r, restaurantNames[r - 1], pick(cities));
     for (const d of dishNames)
       addDish.run(r, d, 800 + Math.floor(Math.random() * 1200));
   }

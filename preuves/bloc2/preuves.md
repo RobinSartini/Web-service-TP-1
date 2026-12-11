@@ -683,3 +683,104 @@ ok 27 - statut de commande inconnu = 422, la commande ne change pas
 # pass 27
 # fail 0
 ```
+
+## Étape 8 — Une recherche sans injection
+
+Jeton obtenu par `POST /v1/auth/login` : `$T_CLIENT` (user1, client). Base neuve : le jeu de données donne maintenant un vrai nom à chaque restaurant, dont quatre pizzerias.
+
+### `?q=piz` renvoie les pizzerias
+
+```http
+$ curl -s -i 'http://127.0.0.1:3000/v1/restaurants?q=piz' -H "Authorization: Bearer $T_CLIENT"
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 12:10:44 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 200
+
+{"data":[{"id":1,"name":"Pizzeria Napoli","city":"Paris"},{"id":4,"name":"La Bella PIZZA","city":"Lyon"},{"id":8,"name":"Pizzeria du Port","city":"Lyon"},{"id":15,"name":"Pizza Roma","city":"Lille"}]}
+```
+
+### `?q=' OR '1'='1` renvoie 0 résultat, pas toute la table
+
+`--data-urlencode` encode la chaîne dans l'URL, le serveur reçoit exactement `' OR '1'='1` :
+
+```http
+$ curl -s -i -G http://127.0.0.1:3000/v1/restaurants -H "Authorization: Bearer $T_CLIENT" --data-urlencode "q=' OR '1'='1"
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 12:10:44 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 11
+
+{"data":[]}
+```
+
+Même chose avec le joker `%` de `LIKE`, qui renverrait toute la table s'il n'était pas échappé :
+
+```http
+$ curl -s -i -G http://127.0.0.1:3000/v1/restaurants -H "Authorization: Bearer $T_CLIENT" --data-urlencode 'q=%'
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 12:10:44 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 11
+
+{"data":[]}
+```
+
+La table compte toujours ses 20 restaurants :
+
+```text
+$ node -e "$SQL" 'SELECT COUNT(*) FROM restaurants'
+20
+```
+
+### La ligne de code qui construit la requête
+
+Dans [src/queries.ts](../../src/queries.ts), le texte de la requête est fixe ; `q` n'y entre jamais, il est passé à part comme paramètre `?` et le pilote SQLite le traite comme une valeur. Ses `%`, `_` et `\` sont échappés pour rester du texte :
+
+```ts
+export const searchRestaurants = (name: string, limit: number) =>
+  db
+    .prepare(
+      "SELECT id, name, city FROM restaurants WHERE name LIKE '%' || ? || '%' ESCAPE '\\' ORDER BY id LIMIT ?",
+    )
+    .all(name.replace(/[\\%_]/g, "\\$&"), limit)
+```
+
+### Aucune requête du projet n'est construite avec du texte reçu
+
+Toutes les requêtes SQL du code et des tests dont le texte contient une interpolation `${…}` :
+
+```text
+$ grep -rn -E '(WHERE|AND|SELECT|INSERT|UPDATE|DELETE|VALUES|LIMIT|IN \().*\$\{' src test
+src/queries.ts:41:  WHERE o.id = ? AND ${scope}`,
+src/queries.ts:61:  FROM orders o WHERE o.id > ? AND ${scope} ORDER BY o.id LIMIT ?`,
+```
+
+Aucune requête n'est construite avec `+` (`grep -rn -E '(prepare|exec)\([^)]*\+' src test` ne trouve rien). Les deux lignes restantes insèrent `scope`, qui ne vient pas de la requête HTTP : c'est un des trois morceaux de SQL écrits en dur dans `orderScope`, l'identifiant restant un paramètre `?` :
+
+```ts
+function orderScope(user: AuthUser): [string, number[]] {
+  if (user.role === "admin") return ["1 = 1", []];
+  if (user.role === "client") return ["o.user_id = ?", [user.id]];
+  if (user.role === "livreur") return ["o.courier_id = ?", [user.id]];
+  return ["0 = 1", []];
+}
+```
+
+Le seul cas qui collait des valeurs dans du SQL était un test (`id IN (${courierIds.join(',')})`) ; il passe désormais la liste en paramètre : `id IN (SELECT value FROM json_each(?))`.
+
+### Les mêmes cas, rejoués par `npm test`
+
+```text
+ok 28 - recherche : ?q=piz renvoie les pizzerias, sans tenir compte de la casse
+ok 29 - recherche : une injection SQL ou un joker LIKE ne renvoie rien, la table est intacte
+# tests 29
+# pass 29
+# fail 0
+```
