@@ -2,12 +2,18 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 process.env.DB_PATH = ':memory:';
+process.env.JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 const { app } = await import('../src/app.ts');
 const { db } = await import('../src/db.ts');
+const { signAccessToken } = await import('../src/tokens.ts');
+
+const clientToken = await signAccessToken({ id: 1, role: 'client' });
 
 let ipCounter = 0;
-const call = (path: string, init: RequestInit = {}, ip = `10.0.0.${++ipCounter}`) =>
+const raw = (path: string, init: RequestInit = {}, ip = `10.0.0.${++ipCounter}`) =>
   app.request(path, init, { incoming: { socket: { remoteAddress: ip } } } as never);
+const call = (path: string, init: RequestInit = {}, ip?: string) =>
+  raw(path, { ...init, headers: { Authorization: `Bearer ${clientToken}`, ...(init.headers as Record<string, string>) } }, ip);
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
   call(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) });
 const dishOf = (restaurantId: number) => db.prepare('SELECT id, price_cents FROM dishes WHERE restaurant_id = ? LIMIT 1').get(restaurantId) as { id: number; price_cents: number };
@@ -126,4 +132,46 @@ test('inscription : rôle forcé à client, mot de passe jamais renvoyé ni lisi
 
   const roles = db.prepare('SELECT role, COUNT(*) AS n FROM users WHERE id <= 20 GROUP BY role ORDER BY role').all();
   assert.deepEqual(roles.map((r) => [r.role, r.n]), [['admin', 1], ['client', 18], ['livreur', 1]]);
+});
+
+const login = (email: string, password: string) =>
+  raw('/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
+
+test('connexion : bons identifiants = 200 et un jeton HS256 de 15 min au plus', async () => {
+  const res = await login('user1@miamzy.test', 'motdepasse1');
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.tokenType, 'Bearer');
+  const [header, payload] = body.accessToken.split('.').slice(0, 2).map((part: string) => JSON.parse(Buffer.from(part, 'base64url').toString()));
+  assert.equal(header.alg, 'HS256');
+  assert.ok(payload.exp - payload.iat <= 900);
+  assert.deepEqual(Object.keys(payload).sort(), ['exp', 'iat', 'role', 'sub']);
+
+  const withToken = await raw('/v1/users/1', { headers: { Authorization: `Bearer ${body.accessToken}` } });
+  assert.equal(withToken.status, 200);
+});
+
+test('connexion : même 401 que le compte existe ou non', async () => {
+  const wrongPassword = await login('user1@miamzy.test', 'mauvais');
+  const unknownEmail = await login('personne@miamzy.test', 'mauvais');
+  assert.equal(wrongPassword.status, 401);
+  assert.equal(unknownEmail.status, 401);
+  assert.deepEqual(await wrongPassword.json(), await unknownEmail.json());
+});
+
+test('sans jeton, jeton expiré ou illisible : 401 sur toutes les routes du TP 1', async () => {
+  const expired = await signAccessToken({ id: 1, role: 'client' }, -10);
+  const countRows = () => db.prepare('SELECT (SELECT COUNT(*) FROM orders) + (SELECT COUNT(*) FROM payments) AS n').get()?.n;
+  const before = countRows();
+  const routes: [string, string][] = [
+    ['GET', '/v1/orders'], ['GET', '/v1/orders/1'], ['POST', '/v1/restaurants/1/orders'],
+    ['POST', '/v1/orders/1/payments'], ['GET', '/v1/users/1'],
+  ];
+  for (const [method, path] of routes) {
+    for (const auth of [undefined, `Bearer ${expired}`, 'Bearer pas.un.jeton']) {
+      const res = await raw(path, { method, headers: auth ? { Authorization: auth } : {} });
+      assert.equal(res.status, 401, `${method} ${path} avec ${auth ?? 'aucun jeton'}`);
+    }
+  }
+  assert.equal(countRows(), before);
 });

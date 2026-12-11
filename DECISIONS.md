@@ -46,3 +46,27 @@ Tableau des rôles et des droits :
   - bcrypt : tronque les mots de passe au-delà de 72 octets.
   - SHA-256, avec ou sans sel : trop rapide.
   - Une route de création d'admin, même réservée aux admins : c'est une surface d'attaque en plus.
+
+## Étape 2 — Une connexion qui rend un jeton
+
+- **Ce qu'on a décidé :**
+  - `POST /v1/auth/login` renvoie `{ accessToken, tokenType: "Bearer", expiresIn }`.
+  - Le jeton contient seulement `sub` (id du compte), `role`, `iat` et `exp`.
+  - Signature HS256 avec `hono/jwt`. La vérification impose l'algorithme : `verify(token, secret, "HS256")`.
+  - Durée de vie : `JWT_TTL_SECONDS`, 900 s par défaut, plafonnée à 900 s même si la variable demande plus. À l'expiration : 401, on se reconnecte.
+  - Un seul middleware global, placé avant toutes les routes, refuse tout sans jeton valide (401), sauf la liste blanche `/v1/auth/register` et `/v1/auth/login`.
+  - Mauvais identifiants : toujours 401 `INVALID_CREDENTIALS`, même message que l'e-mail existe ou non.
+  - La clé de signature vient de `.env` (ignoré par Git), avec un `.env.example` sans valeur. L'API refuse de démarrer si la clé fait moins de 32 caractères.
+- **Pourquoi :**
+  - Un JWT est encodé, pas chiffré : n'importe qui lit son contenu. On n'y met donc ni e-mail, ni téléphone, ni hachage.
+  - Le rôle est dans le jeton pour éviter une requête en base à chaque appel. Contrepartie acceptée : un changement de rôle ne s'applique qu'au jeton suivant, donc au plus 15 minutes après.
+  - HS256 suffit, parce que c'est la même API qui signe et qui vérifie. Imposer l'algorithme fait refuser les jetons `alg: none` ou qui changent d'algorithme (prépare l'étape 3).
+  - Une liste blanche ferme par défaut : une route ajoutée demain est protégée sans qu'on y pense.
+  - Quand l'e-mail est inconnu, on calcule quand même un scrypt sur un hachage factice. Sinon, la réponse arriverait plus vite et révélerait que le compte n'existe pas. La comparaison utilise `timingSafeEqual`.
+  - La clé est hors du code dès maintenant : si elle entrait dans l'historique Git, il faudrait la changer à l'étape 9.
+- **Ce qu'on a écarté, et pourquoi :**
+  - RS256 : une paire de clés ne sert que si un tiers doit vérifier nos jetons.
+  - Le middleware `jwt` de Hono : il renvoie ses erreurs dans son propre format, ce qui casserait le format d'erreur unique du TP 1.
+  - Un jeton de rafraîchissement : pas demandé, et c'est un second jeton à protéger.
+  - Une session côté serveur : il faudrait la stocker et la partager entre serveurs.
+  - Une liste noire de routes protégées : la prochaine route oubliée serait ouverte.

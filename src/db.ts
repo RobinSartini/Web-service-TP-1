@@ -1,7 +1,7 @@
-import { DatabaseSync } from 'node:sqlite';
-import { scryptSync, randomBytes } from 'node:crypto';
+import { DatabaseSync } from "node:sqlite";
+import { scryptSync, randomBytes, timingSafeEqual } from "node:crypto";
 
-export const db = new DatabaseSync(process.env.DB_PATH ?? 'miamzy.db');
+export const db = new DatabaseSync(process.env.DB_PATH ?? "miamzy.db");
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
@@ -49,47 +49,85 @@ db.exec(`
   );
 `);
 
-if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) seed();
+if (!db.prepare("SELECT 1 FROM users LIMIT 1").get()) seed();
 
-// scrypt : lent et gourmand en mémoire exprès, contrairement à SHA-256 qui se teste par milliards/s sur GPU
 export function hashPassword(password: string) {
-  const salt = randomBytes(16).toString('hex');
-  return `${salt}:${scryptSync(password, salt, 32).toString('hex')}`;
+  const salt = randomBytes(16).toString("hex");
+  return `${salt}:${scryptSync(password, salt, 32).toString("hex")}`;
+}
+
+export function verifyPassword(password: string, stored: string) {
+  const [salt, hash] = stored.split(":");
+  return timingSafeEqual(scryptSync(password, salt, 32), Buffer.from(hash, "hex"));
 }
 
 function seed() {
-  const names = ['Léa', 'Samir', 'Tom', 'Sarah', 'Karim', 'Inès', 'Hugo', 'Chloé', 'Yanis', 'Emma'];
-  const cities = ['Nantes', 'Lyon', 'Paris', 'Lille'];
-  const dishNames = ['Burger', 'Pizza', 'Salade', 'Ramen', 'Tacos'];
+  const names = [
+    "Léa",
+    "Samir",
+    "Tom",
+    "Sarah",
+    "Karim",
+    "Inès",
+    "Hugo",
+    "Chloé",
+    "Yanis",
+    "Emma",
+  ];
+  const cities = ["Nantes", "Lyon", "Paris", "Lille"];
+  const dishNames = ["Burger", "Pizza", "Salade", "Ramen", "Tacos"];
   const pick = <T>(a: T[]): T => a[Math.floor(Math.random() * a.length)];
   const now = Date.now();
 
-  db.exec('BEGIN');
-  const addUser = db.prepare('INSERT INTO users (id, first_name, email, phone, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
-  // 18 clients, 1 livreur (id 19), 1 admin (id 20) : les admins ne naissent que du seed, jamais de l'API
+  db.exec("BEGIN");
+  const addUser = db.prepare(
+    "INSERT INTO users (id, first_name, email, phone, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  );
+  // Admins and couriers only come from the seed, never from the API.
   for (let i = 1; i <= 20; i++) {
-    const role = i === 20 ? 'admin' : i === 19 ? 'livreur' : 'client';
-    addUser.run(i, pick(names), `user${i}@miamzy.test`, `06 00 00 00 ${String(i).padStart(2, '0')}`, hashPassword(`motdepasse${i}`), role, new Date(now).toISOString());
+    const role = i === 20 ? "admin" : i === 19 ? "livreur" : "client";
+    addUser.run(
+      i,
+      pick(names),
+      `user${i}@miamzy.test`,
+      `06 00 00 00 ${String(i).padStart(2, "0")}`,
+      hashPassword(`motdepasse${i}`),
+      role,
+      new Date(now).toISOString(),
+    );
   }
 
-  const addResto = db.prepare('INSERT INTO restaurants VALUES (?, ?, ?)');
-  const addDish = db.prepare('INSERT INTO dishes (restaurant_id, name, price_cents) VALUES (?, ?, ?)');
+  const addResto = db.prepare("INSERT INTO restaurants VALUES (?, ?, ?)");
+  const addDish = db.prepare(
+    "INSERT INTO dishes (restaurant_id, name, price_cents) VALUES (?, ?, ?)",
+  );
   for (let r = 1; r <= 20; r++) {
     addResto.run(r, `Restaurant ${r}`, pick(cities));
-    for (const d of dishNames) addDish.run(r, d, 800 + Math.floor(Math.random() * 1200));
+    for (const d of dishNames)
+      addDish.run(r, d, 800 + Math.floor(Math.random() * 1200));
   }
 
-  const dishesOf = db.prepare('SELECT id, price_cents FROM dishes WHERE restaurant_id = ?');
+  const dishesOf = db.prepare(
+    "SELECT id, price_cents FROM dishes WHERE restaurant_id = ?",
+  );
   type Dish = { id: number; price_cents: number };
-  const addOrder = db.prepare('INSERT INTO orders (user_id, restaurant_id, status, total_cents, created_at) VALUES (?, ?, ?, ?, ?)');
-  const addItem = db.prepare('INSERT INTO order_items VALUES (?, ?, ?, ?)');
+  const addOrder = db.prepare(
+    "INSERT INTO orders (user_id, restaurant_id, status, total_cents, created_at) VALUES (?, ?, ?, ?, ?)",
+  );
+  const addItem = db.prepare("INSERT INTO order_items VALUES (?, ?, ?, ?)");
   for (let o = 0; o < 5000; o++) {
     const restaurantId = 1 + (o % 20);
     const dish = pick(dishesOf.all(restaurantId) as Dish[]);
     const quantity = 1 + Math.floor(Math.random() * 3);
     const createdAt = new Date(now - (5000 - o) * 600_000).toISOString();
-    const { lastInsertRowid } = addOrder.run(1 + (o % 20), restaurantId, 'pending', dish.price_cents * quantity, createdAt);
+    const { lastInsertRowid } = addOrder.run(
+      1 + (o % 20),
+      restaurantId,
+      "pending",
+      dish.price_cents * quantity,
+      createdAt,
+    );
     addItem.run(lastInsertRowid, dish.id, quantity, dish.price_cents);
   }
-  db.exec('COMMIT');
+  db.exec("COMMIT");
 }

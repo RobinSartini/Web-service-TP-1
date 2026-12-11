@@ -1,22 +1,62 @@
-import { Hono } from 'hono';
-import * as q from '../queries.ts';
-import { hashPassword } from '../db.ts';
-import { fail, type Env } from '../http.ts';
-
-type RegisterBody = { firstName?: unknown; email?: unknown; phone?: unknown; password?: unknown } | null;
+import { Hono } from "hono";
+import * as q from "../queries.ts";
+import { hashPassword, verifyPassword } from "../db.ts";
+import { signAccessToken, TOKEN_TTL_SECONDS } from "../tokens.ts";
+import { fail, type Env } from "../http.ts";
+import { parseLogin, parseRegister } from "../validation.ts";
 
 export const auth = new Hono<Env>();
 
-auth.post('/register', async (c) => {
-  // On ne lit que ces quatre champs : un "role" envoyé est ignoré
-  const { firstName, email, phone, password } = (await c.req.json<RegisterBody>()) ?? {};
-  if (typeof firstName !== 'string' || !firstName.trim() || firstName.length > 50) return fail(c, 422, 'INVALID_FIRST_NAME', 'firstName doit être une chaîne de 1 à 50 caractères');
-  if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(c, 422, 'INVALID_EMAIL', 'email doit être une adresse e-mail valide');
-  if (typeof phone !== 'string' || !/^[0-9 +]{6,20}$/.test(phone)) return fail(c, 422, 'INVALID_PHONE', 'phone doit contenir de 6 à 20 chiffres, espaces ou +');
-  if (typeof password !== 'string' || password.length < 12 || password.length > 128) return fail(c, 422, 'INVALID_PASSWORD', 'password doit contenir de 12 à 128 caractères');
+// Unknown e-mails still pay for one scrypt, so response time does not reveal which accounts exist.
+const DUMMY_HASH = hashPassword("dummy-password");
 
-  const id = q.insertClient(firstName.trim(), email.toLowerCase(), phone, hashPassword(password));
-  if (!id) return fail(c, 409, 'EMAIL_TAKEN', 'Un compte existe déjà avec cet e-mail');
+auth.post("/register", async (c) => {
+  const input = parseRegister(await c.req.json());
+  if ("error" in input)
+    return fail(c, 422, input.error.code, input.error.message);
+
+  const id = q.insertClient(
+    input.firstName,
+    input.email,
+    input.phone,
+    hashPassword(input.password),
+  );
+  if (!id)
+    return fail(c, 409, "EMAIL_TAKEN", "Un compte existe déjà avec cet e-mail");
   const u = q.findAccount(id);
-  return c.json({ id: u.id, firstName: u.first_name, email: u.email, role: u.role, createdAt: u.created_at }, 201);
+  return c.json(
+    {
+      id: u.id,
+      firstName: u.first_name,
+      email: u.email,
+      role: u.role,
+      createdAt: u.created_at,
+    },
+    201,
+  );
+});
+
+auth.post("/login", async (c) => {
+  const input = parseLogin(await c.req.json());
+  if ("error" in input)
+    return fail(c, 422, input.error.code, input.error.message);
+
+  const account = q.findCredentials(input.email);
+  const valid = verifyPassword(
+    input.password,
+    account?.password_hash ?? DUMMY_HASH,
+  );
+  if (!account || !valid)
+    return fail(
+      c,
+      401,
+      "INVALID_CREDENTIALS",
+      "E-mail ou mot de passe incorrect",
+    );
+
+  return c.json({
+    accessToken: await signAccessToken({ id: account.id, role: account.role }),
+    tokenType: "Bearer",
+    expiresIn: TOKEN_TTL_SECONDS,
+  });
 });

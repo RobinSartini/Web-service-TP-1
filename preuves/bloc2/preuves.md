@@ -1,0 +1,135 @@
+# Preuves — bloc 2 : sécuriser l'API
+
+Sorties réelles générées le 2026-12-11T10:20:30Z contre l'API lancée avec `npm start`.
+
+## Étape 1 — Comptes et rôles
+
+### Table des utilisateurs
+
+Rôles du jeu de données (2 clients minimum, 1 livreur, 1 admin) et mots de passe hachés (scrypt, `sel:hash`), tronqués pour la lisibilité :
+
+```text
+id  first_name        email          role                  password_hash
+--  ----------  ------------------  -------  -----------------------------------------
+ 1  Léa         user1@miamzy.test   client   c28dd733f557a76661f71aa5769489c0:6d1f137…
+ 2  Hugo        user2@miamzy.test   client   39db4f03b38e54d8b37af06ef31e7ce6:f4bdc25…
+ 3  Karim       user3@miamzy.test   client   ac63a5412b7ed98470a3b12cbca6da77:2abcbd1…
+ 4  Hugo        user4@miamzy.test   client   fd391f1ca342385af53edcd06d6fb62d:9859c41…
+ 5  Hugo        user5@miamzy.test   client   802fc9fe1afa68db914fce6b06130d7d:5ec9d76…
+ 6  Emma        user6@miamzy.test   client   ec0232886007babb7a5de3811ea11836:7e470f6…
+ 7  Tom         user7@miamzy.test   client   b6e212a577ae70ef39c5a3860a3b10c0:23f1f17…
+ 8  Léa         user8@miamzy.test   client   98736fe3591f96b61baf1eeecf3b0784:6981606…
+ 9  Hugo        user9@miamzy.test   client   a027d730fd60cf38c21a0b57dcd7f7aa:754fd33…
+10  Emma        user10@miamzy.test  client   a79e6a6303792dba03223c9da8dcf35e:1c6dac8…
+11  Sarah       user11@miamzy.test  client   aa668ed3b8fd9d3714ea6cfe97b34c76:cab0d61…
+12  Sarah       user12@miamzy.test  client   483b7446740f77f937060686afd1f71a:a3e1229…
+13  Emma        user13@miamzy.test  client   c5281a98e8f11c262ef430780eeffa03:21a9f83…
+14  Tom         user14@miamzy.test  client   8c7233c6f5d14fb795b604aa19c9ed82:01989c7…
+15  Sarah       user15@miamzy.test  client   dbcddf0fcc1cc06d3252e2710cca66ae:04fbadf…
+16  Inès        user16@miamzy.test  client   9a5513761ee769b3171d074d54ef4e33:a6b24c5…
+17  Emma        user17@miamzy.test  client   1b814c2685f4ff82636aa95a94d3ef49:61c88fd…
+18  Karim       user18@miamzy.test  client   2ad20f8668bc50ec677b49fecd748a4b:a0fcf7e…
+19  Emma        user19@miamzy.test  livreur  0de253cd9f187922210d327867840bc6:7d65acc…
+20  Hugo        user20@miamzy.test  admin    befedc8949b42cf1ea71c7ebd3270bc7:474cae3…
+```
+
+```text
+ role    comptes
+-------  -------
+admin          1
+client        18
+livreur        1
+```
+
+### Inscription en demandant le rôle admin : le compte créé est client, sans mot de passe dans la réponse
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/auth/register -H 'Content-Type: application/json' -d '{"firstName":"Mallory","email":"mallory1796984430@evil.test","phone":"0611223344","password":"un-mot-de-passe-long","role":"admin"}'
+HTTP/1.1 201 Created
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:20:30 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 124
+
+{"id":21,"firstName":"Mallory","email":"mallory1796984430@evil.test","role":"client","createdAt":"2026-12-11T10:20:30.713Z"}
+```
+
+### Tableau rôles / droits
+
+Voir [DECISIONS.md](../../DECISIONS.md), section « Étape 1 — Comptes et rôles ».
+
+## Étape 2 — Une connexion qui rend un jeton
+
+### Connexion avec de bons identifiants : 200 et un jeton de 900 s
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"user1@miamzy.test","password":"motdepasse1"}'
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:20:30 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 218
+
+{"accessToken":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwicm9sZSI6ImNsaWVudCIsImlhdCI6MTc5Njk4NDQzMCwiZXhwIjoxNzk2OTg1MzMwfQ.5RtDZsyIsmWJHzKHLV-qO4t0TS2ShJiyV2Up6OBgsyY","tokenType":"Bearer","expiresIn":900}
+```
+
+### Mauvais identifiants : même 401 que le compte existe ou non
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"user1@miamzy.test","password":"mauvais"}'
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:20:30 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 85
+
+{"error":{"code":"INVALID_CREDENTIALS","message":"E-mail ou mot de passe incorrect"}}
+```
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"personne@miamzy.test","password":"mauvais"}'
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:20:30 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 85
+
+{"error":{"code":"INVALID_CREDENTIALS","message":"E-mail ou mot de passe incorrect"}}
+```
+
+### Appel sans jeton : 401
+
+```http
+$ curl -s -i http://127.0.0.1:3000/v1/orders/1
+HTTP/1.1 401 Unauthorized
+content-type: application/json
+www-authenticate: Bearer
+Content-Length: 104
+Date: Fri, 11 Dec 2026 10:20:30 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":{"code":"UNAUTHENTICATED","message":"Jeton manquant : en-tête Authorization: Bearer <jeton>"}}
+```
+
+### Appel avec un jeton expiré : 401
+
+Jeton signé avec la vraie clé, mais dont `exp` est passé depuis 60 s.
+
+```http
+$ curl -s -i http://127.0.0.1:3000/v1/orders/1 -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwicm9sZSI6ImNsaWVudCIsImlhdCI6MTc5Njk4NDQzMCwiZXhwIjoxNzk2OTg0MzcwfQ.nthzGRB0DlqbKRZAhUIs3UcR4MqccMeXxIhHCRHC2NU'
+HTTP/1.1 401 Unauthorized
+content-type: application/json
+www-authenticate: Bearer error="invalid_token"
+Content-Length: 72
+Date: Fri, 11 Dec 2026 10:20:30 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":{"code":"INVALID_TOKEN","message":"Jeton invalide ou expiré"}}
+```
+

@@ -16,6 +16,9 @@ info:
 servers:
   - url: http://localhost:3000/v1
 
+security:
+  - bearerAuth: []
+
 paths:
   /orders:
     get:
@@ -182,9 +185,47 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "429": { $ref: "#/components/responses/RateLimited" }
 
+  /auth/login:
+    post:
+      summary: Se connecter et obtenir un jeton d'accès
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string }
+                password: { type: string, format: password }
+      responses:
+        "200":
+          description: Jeton JWT HS256, valable 15 minutes au plus
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accessToken: { type: string }
+                  tokenType: { type: string, enum: [Bearer] }
+                  expiresIn: { type: integer, example: 900 }
+        "401":
+          description: "INVALID_CREDENTIALS : même réponse que le compte existe ou non"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: "INVALID_LOGIN_BODY"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
   /auth/register:
     post:
       summary: Créer un compte client
+      security: []
       description: |
         Crée toujours un compte de rôle `client`, quel que soit le corps envoyé (un champ `role` est ignoré).
         Les livreurs et administrateurs ne sont créés que par le jeu de données. Le mot de passe est haché (scrypt) et jamais renvoyé.
@@ -231,6 +272,13 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "Sans jeton : 401 UNAUTHENTICATED. Jeton invalide, modifié ou expiré : 401 INVALID_TOKEN."
+
   parameters:
     Id:
       name: id

@@ -4,6 +4,7 @@ TypeScript, exécuté directement par Node.js 22.18 ou plus récent (pas de buil
 
 ```bash
 npm install
+cp .env.example .env   # puis JWT_SECRET=$(openssl rand -base64 48)
 npm start           # http://localhost:3000, crée et remplit miamzy.db au premier lancement
 npm test            # tests sur une base en mémoire, sans lancer le serveur
 npm run typecheck   # vérification des types avec tsc
