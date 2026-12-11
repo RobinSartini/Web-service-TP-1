@@ -1,8 +1,9 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import * as q from "../queries.ts";
 import type { Payment } from "../queries.ts";
 import { fail, type Env } from "../http.ts";
 import type { AuthUser } from "../tokens.ts";
+import { parseStatusUpdate } from "../validation.ts";
 
 const PAGE_DEFAULT = 20;
 const PAGE_MAX = 100;
@@ -31,7 +32,7 @@ export function getOrder(id: number, user: AuthUser) {
   };
 }
 
-orders.get("/", (c) => {
+export function listOrdersPage(c: Context<Env>) {
   const limit = Math.min(
     Math.max(Number.parseInt(c.req.query("limit") ?? "") || PAGE_DEFAULT, 1),
     PAGE_MAX,
@@ -49,7 +50,9 @@ orders.get("/", (c) => {
     })),
     nextCursor: rows.length === limit ? rows[rows.length - 1].id : null,
   });
-});
+}
+
+orders.get("/", listOrdersPage);
 
 orders.get("/:id{[0-9]+}", (c) => {
   const order = getOrder(Number(c.req.param("id")), c.get("user"));
@@ -106,4 +109,24 @@ orders.post("/:id{[0-9]+}/payments", (c) => {
     paymentJson(q.insertPayment(orderId, key, order.total_cents)),
     201,
   );
+});
+
+orders.patch("/:id{[0-9]+}", async (c) => {
+  const id = Number(c.req.param("id"));
+  const user = c.get("user");
+  if (!q.findOrder(id, user))
+    return fail(c, 404, "ORDER_NOT_FOUND", "Aucune commande avec cet identifiant");
+
+  const input = parseStatusUpdate(await c.req.json());
+  if ("error" in input)
+    return fail(c, 422, input.error.code, input.error.message);
+  if (input.status !== "delivered" || !q.markDelivered(id))
+    return fail(
+      c,
+      409,
+      "INVALID_STATUS_TRANSITION",
+      "Seule une commande payée peut passer à « delivered »",
+    );
+
+  return c.json(getOrder(id, user));
 });

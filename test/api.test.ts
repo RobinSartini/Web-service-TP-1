@@ -29,7 +29,7 @@ test('double paiement : 3 envois avec la même clé = 1 seul paiement, 3 répons
 
   const other = await post('/v1/orders/19/payments', {}, { 'Idempotency-Key': 'cle-test-2' });
   assert.equal(other.status, 201);
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payments').get()?.n, 2);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM payments WHERE idempotency_key NOT LIKE 'seed-%'").get()?.n, 2);
 
   const noKey = await post('/v1/orders/3/payments', {});
   assert.equal(noKey.status, 400);
@@ -260,4 +260,62 @@ test('livreur et admin : le livreur ne voit que ses livraisons, l\'admin voit to
 
   assert.equal((await get(admin, `/v1/orders/${notDelivered.id}`)).status, 200);
   assert.equal((await get(admin, '/v1/users/2')).status, 200);
+});
+
+test('refus par défaut : chaque route déclarée a une règle dans PERMISSIONS, et inversement', async () => {
+  const { PERMISSIONS } = await import('../src/permissions.ts');
+  const declared = app.routes.filter((r) => r.method !== 'ALL').map((r) => `${r.method} ${r.path}`).sort();
+  assert.deepEqual(declared, Object.keys(PERMISSIONS).sort());
+});
+
+test('route admin : admin 200 avec les commandes de tous, client et livreur 403, sans jeton 401', async () => {
+  const as = async (role: 'client' | 'livreur' | 'admin', id: number) =>
+    raw('/v1/admin/orders?limit=50', { headers: { Authorization: `Bearer ${await signAccessToken({ id, role })}` } });
+
+  const asAdmin = await as('admin', 20);
+  assert.equal(asAdmin.status, 200);
+  const owners = new Set((await asAdmin.json()).data.map((o: { userId: number }) => o.userId));
+  assert.ok(owners.size > 1);
+
+  for (const res of [await as('client', 1), await as('livreur', 19)]) {
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).error.code, 'FORBIDDEN');
+  }
+  assert.equal((await raw('/v1/admin/orders')).status, 401);
+});
+
+test('statut : le livreur passe sa commande payée à « delivered », le client non', async () => {
+  const courier = await signAccessToken({ id: 19, role: 'livreur' });
+  const client = await signAccessToken({ id: 1, role: 'client' });
+  const patch = (token: string, id: number, body: unknown) =>
+    raw(`/v1/orders/${id}`, { method: 'PATCH', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const statusOf = (id: number) => (db.prepare('SELECT status FROM orders WHERE id = ?').get(id) as { status: string }).status;
+
+  const ownPaid = (db.prepare("SELECT id FROM orders WHERE user_id = 1 AND status = 'pending' LIMIT 1").get() as { id: number }).id;
+  db.prepare("UPDATE orders SET status = 'paid' WHERE id = ?").run(ownPaid);
+  const byClient = await patch(client, ownPaid, { status: 'delivered' });
+  assert.equal(byClient.status, 403);
+  assert.equal(statusOf(ownPaid), 'paid');
+
+  const delivery = (db.prepare("SELECT id FROM orders WHERE courier_id = 19 AND status = 'paid' LIMIT 1").get() as { id: number }).id;
+  const byCourier = await patch(courier, delivery, { status: 'delivered' });
+  assert.equal(byCourier.status, 200);
+  assert.equal((await byCourier.json()).status, 'delivered');
+  assert.equal(statusOf(delivery), 'delivered');
+
+  assert.equal((await patch(courier, ownPaid, { status: 'delivered' })).status, 404);
+  const pending = (db.prepare("SELECT id FROM orders WHERE courier_id = 19 AND status = 'pending' LIMIT 1").get() as { id: number }).id;
+  assert.equal((await patch(courier, pending, { status: 'delivered' })).status, 409);
+  assert.equal(statusOf(pending), 'pending');
+  assert.equal((await patch(courier, pending, { status: 'teleported' })).status, 422);
+});
+
+test('rôles : un livreur ne crée ni ne paie de commande', async () => {
+  const courier = await signAccessToken({ id: 19, role: 'livreur' });
+  const headers = { Authorization: `Bearer ${courier}`, 'Content-Type': 'application/json', 'Idempotency-Key': 'livreur-paie' };
+  const before = db.prepare('SELECT (SELECT COUNT(*) FROM orders) + (SELECT COUNT(*) FROM payments) AS n').get()?.n;
+  const create = await raw('/v1/restaurants/1/orders', { method: 'POST', headers, body: JSON.stringify({ items: [{ dishId: dishOf(1).id, quantity: 1 }] }) });
+  const pay = await raw('/v1/orders/1/payments', { method: 'POST', headers });
+  assert.deepEqual([create.status, pay.status], [403, 403]);
+  assert.equal(db.prepare('SELECT (SELECT COUNT(*) FROM orders) + (SELECT COUNT(*) FROM payments) AS n').get()?.n, before);
 });

@@ -128,22 +128,27 @@ function seed() {
   );
 
   const addItem = db.prepare("INSERT INTO order_items VALUES (?, ?, ?, ?)");
-  
+  const addPayment = db.prepare(
+    "INSERT INTO payments (order_id, idempotency_key, amount_cents, created_at) VALUES (?, ?, ?, ?)",
+  );
   for (let o = 0; o < 5000; o++) {
     const restaurantId = 1 + (o % 20);
     const dish = pick(dishesOf.all(restaurantId) as Dish[]);
     const quantity = 1 + Math.floor(Math.random() * 3);
     const createdAt = new Date(now - (5000 - o) * 600_000).toISOString();
-    // Orders belong to the 18 clients; courier 19 delivers one order in five.
+    // Orders belong to the 18 clients; courier 19 delivers one order in five, half of them already paid.
+    const paid = o % 10 === 5;
     const { lastInsertRowid } = addOrder.run(
       1 + (o % 18),
       o % 5 === 0 ? 19 : null,
       restaurantId,
-      "pending",
+      paid ? "paid" : "pending",
       dish.price_cents * quantity,
       createdAt,
     );
     addItem.run(lastInsertRowid, dish.id, quantity, dish.price_cents);
+    if (paid)
+      addPayment.run(lastInsertRowid, `seed-${lastInsertRowid}`, dish.price_cents * quantity, createdAt);
   }
   db.exec("COMMIT");
 }

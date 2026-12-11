@@ -1,8 +1,11 @@
 import { Hono } from "hono";
+import { matchedRoutes } from "hono/route";
 import { fail, type Env } from "./http.ts";
+import { PERMISSIONS, type Role } from "./permissions.ts";
 import { readAccessToken } from "./tokens.ts";
 import { auth } from "./routes/auth.ts";
 import { orders } from "./routes/orders.ts";
+import { admin } from "./routes/admin.ts";
 import { restaurants } from "./routes/restaurants.ts";
 import { users } from "./routes/users.ts";
 
@@ -30,9 +33,12 @@ app.use("*", async (c, next) => {
   await next();
 });
 
-const PUBLIC_ROUTES = new Set(["/v1/auth/register", "/v1/auth/login"]);
 app.use("*", async (c, next) => {
-  if (PUBLIC_ROUTES.has(c.req.path)) return next();
+  const route = matchedRoutes(c)
+    .filter((r) => r.method !== "ALL")
+    .at(-1);
+  const rule = route && PERMISSIONS[`${route.method} ${route.path}`];
+  if (rule === "public") return next();
 
   const header = c.req.header("Authorization");
   if (!header?.startsWith("Bearer ")) {
@@ -49,6 +55,13 @@ app.use("*", async (c, next) => {
     c.header("WWW-Authenticate", 'Bearer error="invalid_token"');
     return fail(c, 401, "INVALID_TOKEN", "Jeton invalide ou expiré");
   }
+  if (route && !rule?.includes(user.role as Role))
+    return fail(
+      c,
+      403,
+      "FORBIDDEN",
+      "Votre rôle ne permet pas d'utiliser cette route",
+    );
   c.set("user", user);
   await next();
 });
@@ -70,6 +83,7 @@ app.notFound((c) =>
 );
 
 // Routes
+app.route("/v1/admin", admin);
 app.route("/v1/auth", auth);
 app.route("/v1/orders", orders);
 app.route("/v1/restaurants", restaurants);

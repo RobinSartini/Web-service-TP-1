@@ -116,3 +116,17 @@ export function parseLogin(
     );
   return { email: email.toLowerCase(), password };
 }
+
+export const ORDER_STATUSES = ["pending", "paid", "delivered"] as const;
+
+export function parseStatusUpdate(
+  body: unknown,
+): Result<{ status: (typeof ORDER_STATUSES)[number] }> {
+  const { status } = obj(body);
+  if (!ORDER_STATUSES.includes(status as never))
+    return invalid(
+      "INVALID_STATUS",
+      `status doit valoir ${ORDER_STATUSES.join(", ")}`,
+    );
+  return { status: status as (typeof ORDER_STATUSES)[number] };
+}

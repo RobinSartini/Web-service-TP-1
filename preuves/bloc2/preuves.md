@@ -361,3 +361,108 @@ $ sqlite3 miamzy.db "SELECT COUNT(*) FROM payments WHERE order_id IN (1, 2)"
 0
 ```
 
+## Étape 5 — Des routes réservées
+
+Jetons obtenus par `POST /v1/auth/login` : `$T_ADMIN` (user20, admin), `$T_CLIENT` (user1, client), `$T_LIVREUR` (user19, livreur).
+
+### Route admin appelée par l'admin : 200, les commandes de tous les clients
+
+```http
+$ curl -s -i 'http://127.0.0.1:3000/v1/admin/orders?limit=3' -H "Authorization: Bearer $T_ADMIN"
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:39:13 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 364
+
+{"data":[{"id":1,"status":"pending","restaurantId":1,"userId":1,"totalCents":2072,"createdAt":"2026-11-06T17:19:12.864Z"},{"id":2,"status":"pending","restaurantId":2,"userId":2,"totalCents":1911,"createdAt":"2026-11-06T17:29:12.864Z"},{"id":3,"status":"pending","restaurantId":3,"userId":3,"totalCents":2500,"createdAt":"2026-11-06T17:39:12.864Z"}],"nextCursor":3}
+```
+
+### Route admin appelée par un client : 403
+
+```http
+$ curl -s -i 'http://127.0.0.1:3000/v1/admin/orders?limit=3' -H "Authorization: Bearer $T_CLIENT"
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:39:13 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 91
+
+{"error":{"code":"FORBIDDEN","message":"Votre rôle ne permet pas d'utiliser cette route"}}
+```
+
+### Route admin appelée sans jeton : 401
+
+```http
+$ curl -s -i 'http://127.0.0.1:3000/v1/admin/orders?limit=3'
+HTTP/1.1 401 Unauthorized
+content-type: application/json
+www-authenticate: Bearer
+Content-Length: 104
+Date: Fri, 11 Dec 2026 10:39:13 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":{"code":"UNAUTHENTICATED","message":"Jeton manquant : en-tête Authorization: Bearer <jeton>"}}
+```
+
+### Un livreur passe une commande à « livrée »
+
+La commande 6 est payée et livrée par user19 :
+
+```http
+$ curl -s -i -X PATCH http://127.0.0.1:3000/v1/orders/6 -H "Authorization: Bearer $T_LIVREUR" -H 'Content-Type: application/json' -d '{"status":"delivered"}'
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:39:13 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 276
+
+{"id":6,"status":"delivered","restaurant":{"id":6,"name":"Restaurant 6"},"user":{"id":6,"firstName":"Chloé"},"items":[{"dishId":30,"name":"Tacos","quantity":2,"unitPriceCents":1470}],"discountCents":0,"promoCode":null,"totalCents":2940,"createdAt":"2026-11-06T18:09:12.864Z"}
+```
+
+### Un client ne peut pas
+
+La commande 16 est payée ; son propre client (user16, jeton `$T_OWNER`) essaie de la passer à « livrée » :
+
+```http
+$ curl -s -i -X PATCH http://127.0.0.1:3000/v1/orders/16 -H "Authorization: Bearer $T_OWNER" -H 'Content-Type: application/json' -d '{"status":"delivered"}'
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:39:13 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 91
+
+{"error":{"code":"FORBIDDEN","message":"Votre rôle ne permet pas d'utiliser cette route"}}
+```
+
+Statut en base après les deux appels :
+
+```text
+$ sqlite3 miamzy.db "SELECT id, status FROM orders WHERE id IN (6, 16)"
+6|delivered
+16|paid
+```
+
+### Le contrôle est à un seul endroit, fermé par défaut
+
+Toutes les règles sont dans [src/permissions.ts](../../src/permissions.ts). Le middleware global de [src/app.ts](../../src/app.ts) refuse (403) toute route sans règle, et un test vérifie que chaque route déclarée a sa règle.
+
+```ts
+export const PERMISSIONS: Record<string, Role[] | "public"> = {
+  "POST /v1/auth/register": "public",
+  "POST /v1/auth/login": "public",
+  "GET /v1/orders": ALL,
+  "GET /v1/orders/:id{[0-9]+}": ALL,
+  "PATCH /v1/orders/:id{[0-9]+}": ["livreur", "admin"],
+  "POST /v1/orders/:id{[0-9]+}/payments": ["client"],
+  "POST /v1/restaurants/:id{[0-9]+}/orders": ["client"],
+  "GET /v1/users/:id{[0-9]+}": ALL,
+  "GET /v1/admin/orders": ["admin"],
+};
+```
+

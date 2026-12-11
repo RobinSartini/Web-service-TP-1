@@ -174,3 +174,7 @@ export const findCredentials = (email: string) =>
     .get(email) as
     | { id: number; role: string; password_hash: string }
     | undefined;
+
+// Conditional update: the status check and the write happen in one statement, so two couriers cannot race.
+export const markDelivered = (id: number) =>
+  db.prepare("UPDATE orders SET status = 'delivered' WHERE id = ? AND status = 'paid'").run(id).changes === 1;

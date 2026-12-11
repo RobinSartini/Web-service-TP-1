@@ -9,12 +9,6 @@ info:
     - Dates : chaînes ISO 8601 en UTC.
     - Erreurs : toujours au format `Error`, quel que soit le code.
     - Limite : 60 requêtes par minute et par adresse IP, au-delà 429 avec l'en-tête Retry-After.
-
-    Historique :
-    - Étape 7 (non cassant) : champ optionnel `promoCode` en entrée de la création de commande,
-      champs `discountCents` et `promoCode` ajoutés en sortie. `totalCents` reste le prix à payer.
-    - Bloc 2, étape 4 (cassant) : `userId` retiré du corps de création de commande, la commande appartient
-      au compte du jeton. Toutes les routes sont filtrées selon le jeton : la ressource d'un autre renvoie 404.
 servers:
   - url: http://localhost:3000/v1
 
@@ -70,6 +64,59 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    patch:
+      summary: Passer une commande à « delivered »
+      description: "Livreur (commandes qu'il livre) ou admin. Seule une commande `paid` peut passer à `delivered`."
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [pending, paid, delivered] }
+      responses:
+        "200":
+          description: La commande mise à jour
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: "ORDER_NOT_FOUND : inexistante ou pas livrée par ce livreur"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: "INVALID_STATUS_TRANSITION : la commande n'est pas payée, ou statut cible autre que delivered"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: "INVALID_STATUS : statut inconnu"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /admin/orders:
+    get:
+      summary: Lister toutes les commandes de tous les clients (admin)
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20, minimum: 1, maximum: 100 }
+        - name: cursor
+          in: query
+          schema: { type: integer }
+      responses:
+        "200":
+          description: Une page de commandes, même format que `GET /orders`
+        "403": { $ref: "#/components/responses/Forbidden" }
         "429": { $ref: "#/components/responses/RateLimited" }
 
   /restaurants/{id}/orders:
@@ -291,6 +338,11 @@ components:
       schema: { type: integer }
 
   responses:
+    Forbidden:
+      description: "FORBIDDEN : le rôle du jeton ne permet pas cette route"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     RateLimited:
       description: "RATE_LIMITED : plus de 60 requêtes dans la minute"
       headers:
