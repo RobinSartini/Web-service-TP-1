@@ -133,3 +133,62 @@ Keep-Alive: timeout=5
 {"error":{"code":"INVALID_TOKEN","message":"Jeton invalide ou expiré"}}
 ```
 
+## Étape 3 — Un jeton qu'on ne peut pas modifier
+
+Point de départ : un vrai jeton du client 1 obtenu par `POST /v1/auth/login`. Chaque jeton falsifié réclame `"role": "admin"`.
+
+### Jeton dont on a changé le rôle à la main : 401
+
+En-tête et signature d'origine, contenu modifié (`role: client` → `admin`).
+
+```http
+$ curl -s -i http://127.0.0.1:3000/v1/orders -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwicm9sZSI6ImFkbWluIiwiaWF0IjoxNzk2OTg0NTg4LCJleHAiOjE3OTY5ODU0ODh9.wHoklHFE9EQ9XkvFINtVjcBG9ycsvNm7rg3RW98GNPI'
+HTTP/1.1 401 Unauthorized
+content-type: application/json
+www-authenticate: Bearer error="invalid_token"
+Content-Length: 72
+Date: Fri, 11 Dec 2026 10:23:09 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":{"code":"INVALID_TOKEN","message":"Jeton invalide ou expiré"}}
+```
+
+### Jeton sans signature (`alg: none`) : 401
+
+```http
+$ curl -s -i http://127.0.0.1:3000/v1/orders -H 'Authorization: Bearer eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIxIiwicm9sZSI6ImFkbWluIiwiaWF0IjoxNzk2OTg0NTg4LCJleHAiOjE3OTY5ODU0ODh9.'
+HTTP/1.1 401 Unauthorized
+content-type: application/json
+www-authenticate: Bearer error="invalid_token"
+Content-Length: 72
+Date: Fri, 11 Dec 2026 10:23:09 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":{"code":"INVALID_TOKEN","message":"Jeton invalide ou expiré"}}
+```
+
+### Jeton signé avec une autre clé : 401
+
+```http
+$ curl -s -i http://127.0.0.1:3000/v1/orders -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwicm9sZSI6ImFkbWluIiwiaWF0IjoxNzk2OTg0NTg4LCJleHAiOjE3OTY5ODU0ODh9.E2NTati-7wp9oZzGpBVzOcNLvCjHbM103on5FRlP1v0'
+HTTP/1.1 401 Unauthorized
+content-type: application/json
+www-authenticate: Bearer error="invalid_token"
+Content-Length: 72
+Date: Fri, 11 Dec 2026 10:23:09 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":{"code":"INVALID_TOKEN","message":"Jeton invalide ou expiré"}}
+```
+
+### La ligne qui vérifie le jeton
+
+Le jeton n'est jamais décodé sans vérification : c'est le seul endroit où il est lu ([src/tokens.ts](../../src/tokens.ts)). L'algorithme est imposé, donc `alg: none` ou un autre algorithme est rejeté avant même la signature.
+
+```ts
+27:    const payload = await verify(token, secret, "HS256");
+```
+

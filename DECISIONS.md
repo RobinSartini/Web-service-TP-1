@@ -19,8 +19,6 @@ Base de données choisie : SQLite, via le module `node:sqlite` intégré à Node
 
 ## Étape 1 — Comptes et rôles
 
-Tableau des rôles et des droits :
-
 | Action | client | livreur | admin |
 | --- | --- | --- | --- |
 | S'inscrire, se connecter | ✓ | ✓ | ✓ |
@@ -30,43 +28,18 @@ Tableau des rôles et des droits :
 | Lire un profil | le sien | le sien | tous |
 | Lister toutes les commandes | ✗ | ✗ | ✓ |
 
-- **Ce qu'on a décidé :**
-  - Une colonne `role` dans `users`, avec `CHECK (role IN ('client', 'livreur', 'admin'))` et la valeur par défaut `client`.
-  - Mots de passe hachés avec **scrypt** (`node:crypto`) et un sel aléatoire de 16 octets par compte, stockés sous la forme `sel:hash`.
-  - La route `POST /v1/auth/register` ne lit que `firstName`, `email`, `phone` et `password`. Elle crée toujours un `client` et renvoie `{ id, firstName, email, role, createdAt }`, sans le hachage.
-  - Mot de passe de 12 à 128 caractères. Un e-mail déjà pris renvoie 409.
-  - Les admins et les livreurs ne sont créés que par le jeu de données : 18 clients, 1 livreur (id 19), 1 admin (id 20).
-- **Pourquoi :**
-  - scrypt est lent et consomme beaucoup de mémoire exprès, ce qui rend chaque essai coûteux.
-  - Le sel empêche les tables précalculées et fait qu'un même mot de passe donne deux hachages différents.
-  - La limite de 128 caractères empêche d'envoyer un mot de passe énorme pour faire tourner scrypt longtemps.
-  - Si l'inscription acceptait un `role`, n'importe qui pourrait s'inscrire admin. Le rôle ne vient donc jamais du client, et `INSERT … ON CONFLICT(email) DO NOTHING` évite qu'une course entre deux inscriptions produise un doublon.
-- **Ce qu'on a écarté, et pourquoi :**
-  - Argon2 : un peu meilleur, mais c'est une dépendance native à compiler.
-  - bcrypt : tronque les mots de passe au-delà de 72 octets.
-  - SHA-256, avec ou sans sel : trop rapide.
-  - Une route de création d'admin, même réservée aux admins : c'est une surface d'attaque en plus.
+- **Décidé :** colonne `role` (`client`, `livreur`, `admin`). Mots de passe hachés avec scrypt et un sel par compte. L'inscription crée toujours un `client` et ne renvoie jamais le hachage. Admins et livreurs viennent uniquement du jeu de données.
+- **Pourquoi :** SHA-256 est rapide, donc cassable en masse sur GPU ; scrypt est lent et gourmand en mémoire exprès. Si le rôle venait du client, n'importe qui s'inscrirait admin.
+- **Écarté :** Argon2 (dépendance native), bcrypt (tronque à 72 octets), route de création d'admin (surface d'attaque pour un besoin rare). Limite acceptée : le 409 sur un e-mail déjà pris révèle qu'il a un compte.
 
 ## Étape 2 — Une connexion qui rend un jeton
 
-- **Ce qu'on a décidé :**
-  - `POST /v1/auth/login` renvoie `{ accessToken, tokenType: "Bearer", expiresIn }`.
-  - Le jeton contient seulement `sub` (id du compte), `role`, `iat` et `exp`.
-  - Signature HS256 avec `hono/jwt`. La vérification impose l'algorithme : `verify(token, secret, "HS256")`.
-  - Durée de vie : `JWT_TTL_SECONDS`, 900 s par défaut, plafonnée à 900 s même si la variable demande plus. À l'expiration : 401, on se reconnecte.
-  - Un seul middleware global, placé avant toutes les routes, refuse tout sans jeton valide (401), sauf la liste blanche `/v1/auth/register` et `/v1/auth/login`.
-  - Mauvais identifiants : toujours 401 `INVALID_CREDENTIALS`, même message que l'e-mail existe ou non.
-  - La clé de signature vient de `.env` (ignoré par Git), avec un `.env.example` sans valeur. L'API refuse de démarrer si la clé fait moins de 32 caractères.
-- **Pourquoi :**
-  - Un JWT est encodé, pas chiffré : n'importe qui lit son contenu. On n'y met donc ni e-mail, ni téléphone, ni hachage.
-  - Le rôle est dans le jeton pour éviter une requête en base à chaque appel. Contrepartie acceptée : un changement de rôle ne s'applique qu'au jeton suivant, donc au plus 15 minutes après.
-  - HS256 suffit, parce que c'est la même API qui signe et qui vérifie. Imposer l'algorithme fait refuser les jetons `alg: none` ou qui changent d'algorithme (prépare l'étape 3).
-  - Une liste blanche ferme par défaut : une route ajoutée demain est protégée sans qu'on y pense.
-  - Quand l'e-mail est inconnu, on calcule quand même un scrypt sur un hachage factice. Sinon, la réponse arriverait plus vite et révélerait que le compte n'existe pas. La comparaison utilise `timingSafeEqual`.
-  - La clé est hors du code dès maintenant : si elle entrait dans l'historique Git, il faudrait la changer à l'étape 9.
-- **Ce qu'on a écarté, et pourquoi :**
-  - RS256 : une paire de clés ne sert que si un tiers doit vérifier nos jetons.
-  - Le middleware `jwt` de Hono : il renvoie ses erreurs dans son propre format, ce qui casserait le format d'erreur unique du TP 1.
-  - Un jeton de rafraîchissement : pas demandé, et c'est un second jeton à protéger.
-  - Une session côté serveur : il faudrait la stocker et la partager entre serveurs.
-  - Une liste noire de routes protégées : la prochaine route oubliée serait ouverte.
+- **Décidé :** `POST /v1/auth/login` rend un JWT HS256 contenant `sub`, `role`, `iat`, `exp`, valable 15 min au plus (`JWT_TTL_SECONDS`). Un middleware global renvoie 401 partout, sauf inscription et connexion. Même 401 que le compte existe ou non. Clé dans `.env`, ignoré par Git.
+- **Pourquoi :** un JWT se lit librement, donc aucune donnée personnelle dedans. Une même API signe et vérifie : HS256 suffit. La liste blanche ferme par défaut les routes futures. Un scrypt factice sur un e-mail inconnu évite que le temps de réponse révèle les comptes.
+- **Écarté :** RS256 (inutile sans vérificateur tiers), middleware `jwt` de Hono (casse notre format d'erreur), jeton de rafraîchissement (non demandé).
+
+## Étape 3 — Un jeton qu'on ne peut pas modifier
+
+- **Décidé :** le jeton n'est lu qu'à un endroit, par `verify(token, secret, "HS256")`, jamais par `decode`. Toute erreur donne 401 `INVALID_TOKEN`.
+- **Pourquoi :** `verify` recalcule la signature, donc un rôle modifié ou une autre clé échouent. Imposer l'algorithme refuse `alg: none`.
+- **Écarté :** lire l'algorithme dans l'en-tête du jeton (c'est l'attaquant qui l'écrit), messages d'erreur détaillés (ils renseignent l'attaquant).

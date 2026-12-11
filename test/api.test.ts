@@ -175,3 +175,26 @@ test('sans jeton, jeton expiré ou illisible : 401 sur toutes les routes du TP 1
   }
   assert.equal(countRows(), before);
 });
+
+test('jetons falsifiés : rôle modifié, sans signature, autre clé = 401, rien de modifié', async () => {
+  const { sign } = await import('hono/jwt');
+  const b64 = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const [header, payload, signature] = clientToken.split('.');
+  const claims = JSON.parse(Buffer.from(payload, 'base64url').toString());
+
+  const forged = {
+    roleChanged: `${header}.${b64({ ...claims, role: 'admin' })}.${signature}`,
+    unsigned: `${b64({ alg: 'none', typ: 'JWT' })}.${b64({ ...claims, role: 'admin' })}.`,
+    otherKey: await sign({ ...claims, role: 'admin' }, 'another-secret-that-is-also-32-chars-long', 'HS256'),
+  };
+
+  const paymentsBefore = db.prepare('SELECT COUNT(*) AS n FROM payments').get()?.n;
+  for (const [name, token] of Object.entries(forged)) {
+    const read = await raw('/v1/orders', { headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(read.status, 401, name);
+    assert.equal((await read.json()).error.code, 'INVALID_TOKEN', name);
+    const write = await raw('/v1/orders/5/payments', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': `forged-${name}` } });
+    assert.equal(write.status, 401, name);
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payments').get()?.n, paymentsBefore);
+});

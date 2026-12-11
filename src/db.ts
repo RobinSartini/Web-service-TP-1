@@ -61,6 +61,12 @@ export function verifyPassword(password: string, stored: string) {
   return timingSafeEqual(scryptSync(password, salt, 32), Buffer.from(hash, "hex"));
 }
 
+export function defineRoleBasedOnID(id: number) {
+  if (id === 20) return "admin";
+  if (id === 19) return "livreur";
+  return "client";
+}
+
 function seed() {
   const names = [
     "Léa",
@@ -85,7 +91,7 @@ function seed() {
   );
   // Admins and couriers only come from the seed, never from the API.
   for (let i = 1; i <= 20; i++) {
-    const role = i === 20 ? "admin" : i === 19 ? "livreur" : "client";
+    const role = defineRoleBasedOnID(i);
     addUser.run(
       i,
       pick(names),
