@@ -566,3 +566,120 @@ Keep-Alive: timeout=5
 {"event":"login_blocked","email":"user5@miamzy.test","ip":"::ffff:127.0.0.1"}
 ```
 
+## Étape 7 — Des champs et des valeurs vérifiés
+
+Jetons obtenus par `POST /v1/auth/login` : `$T_CLIENT` (user1, client), `$T_LIVREUR` (user19, livreur). `sqlite3` n'étant pas installé sur ce poste, la base est lue avec le module `node:sqlite` de Node : `$SQL` vaut `const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.env.DB_PATH); for (const r of db.prepare(process.argv[1]).all()) console.log(Object.values(r).join("|"))`.
+
+### Modifier son profil en envoyant `"role": "admin"` : le rôle ne change pas
+
+Le prénom est modifié, le champ `role` est ignoré :
+
+```http
+$ curl -s -i -X PATCH http://127.0.0.1:3000/v1/users/1 -H "Authorization: Bearer $T_CLIENT" -H 'Content-Type: application/json' -d '{"firstName":"Lina","role":"admin"}'
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:56:33 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 135
+
+{"id":1,"firstName":"Lina","email":"user1@miamzy.test","phone":"06 00 00 00 01","role":"client","createdAt":"2026-12-11T10:56:25.893Z"}
+```
+
+En base, le rôle est toujours `client` :
+
+```text
+$ node -e "$SQL" 'SELECT id, first_name, role FROM users WHERE id = 1'
+1|Lina|client
+```
+
+Après une nouvelle connexion, le jeton de user1 n'ouvre toujours pas la route admin :
+
+```http
+$ curl -s -i 'http://127.0.0.1:3000/v1/admin/orders?limit=1' -H "Authorization: Bearer $T_CLIENT"
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:56:33 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 91
+
+{"error":{"code":"FORBIDDEN","message":"Votre rôle ne permet pas d'utiliser cette route"}}
+```
+
+### Créer une commande avec une quantité négative : 422
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/restaurants/1/orders -H "Authorization: Bearer $T_CLIENT" -H 'Content-Type: application/json' -d '{"items":[{"dishId":1,"quantity":-2}]}'
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:56:33 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 93
+
+{"error":{"code":"INVALID_QUANTITY","message":"quantity doit être un entier entre 1 et 50"}}
+```
+
+Aucune commande n'est créée : la suivante, ci-dessous, reçoit l'identifiant 5001, le premier après les 5 000 du jeu de données.
+
+### Créer une commande en envoyant son propre prix : le prix envoyé est ignoré
+
+Le client envoie un prix unitaire de 1 centime, un total de 1 centime, une remise de 50 € et le statut `paid` :
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/restaurants/1/orders -H "Authorization: Bearer $T_CLIENT" -H 'Content-Type: application/json' -d '{"items":[{"dishId":1,"quantity":2,"unitPriceCents":1}],"totalCents":1,"discountCents":5000,"status":"paid"}'
+HTTP/1.1 201 Created
+content-type: application/json
+location: /v1/orders/5001
+Content-Length: 275
+Date: Fri, 11 Dec 2026 10:56:33 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"id":5001,"status":"pending","restaurant":{"id":1,"name":"Restaurant 1"},"user":{"id":1,"firstName":"Lina"},"items":[{"dishId":1,"name":"Burger","quantity":2,"unitPriceCents":1467}],"discountCents":0,"promoCode":null,"totalCents":2934,"createdAt":"2026-12-11T10:56:33.285Z"}
+```
+
+Le prix vient de la base (2 × 1467 = 2934), la commande est `pending` et sans remise :
+
+```text
+$ node -e "$SQL" 'SELECT id, name, price_cents FROM dishes WHERE id = 1'
+1|Burger|1467
+$ node -e "$SQL" 'SELECT id, status, total_cents, discount_cents FROM orders WHERE id = 5001'
+5001|pending|2934|0
+```
+
+### Un statut de commande qui n'existe pas : 422
+
+La commande 6 est payée et livrée par user19 :
+
+```http
+$ curl -s -i -X PATCH http://127.0.0.1:3000/v1/orders/6 -H "Authorization: Bearer $T_LIVREUR" -H 'Content-Type: application/json' -d '{"status":"teleported"}'
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:56:33 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 91
+
+{"error":{"code":"INVALID_STATUS","message":"status doit valoir pending, paid, delivered"}}
+```
+
+```text
+$ node -e "$SQL" 'SELECT id, status FROM orders WHERE id = 6'
+6|paid
+```
+
+### Les mêmes cas, rejoués par `npm test`
+
+Les quatre tests ajoutés à [test/api.test.ts](../../test/api.test.ts) :
+
+```text
+ok 24 - profil : envoyer "role": "admin" ne change pas le rôle, seuls firstName et phone sont modifiables
+ok 25 - commande : quantité négative, nulle ou trop de lignes = 422, rien de créé
+ok 26 - commande : le prix, la remise et le statut envoyés par le client sont ignorés
+ok 27 - statut de commande inconnu = 422, la commande ne change pas
+# tests 27
+# pass 27
+# fail 0
+```

@@ -158,15 +158,27 @@ export function insertClient(
 export const findAccount = (id: number) =>
   db
     .prepare(
-      "SELECT id, first_name, email, role, created_at FROM users WHERE id = ?",
+      "SELECT id, first_name, email, phone, role, created_at FROM users WHERE id = ?",
     )
     .get(id) as {
     id: number;
     first_name: string;
     email: string;
+    phone: string;
     role: string;
     created_at: string;
   };
+
+export const updateProfile = (
+  id: number,
+  firstName: string | undefined,
+  phone: string | undefined,
+) =>
+  db
+    .prepare(
+      "UPDATE users SET first_name = COALESCE(?, first_name), phone = COALESCE(?, phone) WHERE id = ?",
+    )
+    .run(firstName ?? null, phone ?? null, id);
 
 export const findCredentials = (email: string) =>
   db

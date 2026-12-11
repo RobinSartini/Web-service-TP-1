@@ -12,5 +12,6 @@ export const PERMISSIONS: Record<string, Role[] | "public"> = {
   "POST /v1/orders/:id{[0-9]+}/payments": ["client"],
   "POST /v1/restaurants/:id{[0-9]+}/orders": ["client"],
   "GET /v1/users/:id{[0-9]+}": ALL,
+  "PATCH /v1/users/:id{[0-9]+}": ALL,
   "GET /v1/admin/orders": ["admin"],
 };

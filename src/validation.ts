@@ -11,6 +11,20 @@ const obj = (body: unknown) =>
     ? (body as Record<string, unknown>)
     : {};
 
+const isFirstName = (v: unknown): v is string =>
+  typeof v === "string" && !!v.trim() && v.length <= 50;
+const INVALID_FIRST_NAME = invalid(
+  "INVALID_FIRST_NAME",
+  "firstName doit être une chaîne de 1 à 50 caractères",
+);
+
+const isPhone = (v: unknown): v is string =>
+  typeof v === "string" && /^[0-9 +]{6,20}$/.test(v);
+const INVALID_PHONE = invalid(
+  "INVALID_PHONE",
+  "phone doit contenir de 6 à 20 chiffres, espaces ou +",
+);
+
 export function parseRegister(
   body: unknown,
 ): Result<{
@@ -20,15 +34,7 @@ export function parseRegister(
   password: string;
 }> {
   const { firstName, email, phone, password } = obj(body);
-  if (
-    typeof firstName !== "string" ||
-    !firstName.trim() ||
-    firstName.length > 50
-  )
-    return invalid(
-      "INVALID_FIRST_NAME",
-      "firstName doit être une chaîne de 1 à 50 caractères",
-    );
+  if (!isFirstName(firstName)) return INVALID_FIRST_NAME;
   if (
     typeof email !== "string" ||
     email.length > 254 ||
@@ -38,11 +44,7 @@ export function parseRegister(
       "INVALID_EMAIL",
       "email doit être une adresse e-mail valide",
     );
-  if (typeof phone !== "string" || !/^[0-9 +]{6,20}$/.test(phone))
-    return invalid(
-      "INVALID_PHONE",
-      "phone doit contenir de 6 à 20 chiffres, espaces ou +",
-    );
+  if (!isPhone(phone)) return INVALID_PHONE;
   if (
     typeof password !== "string" ||
     password.length < 12 ||
@@ -60,6 +62,8 @@ export function parseRegister(
   };
 }
 
+const MAX_ORDER_LINES = 20;
+
 export function parseNewOrder(
   body: unknown,
 ): Result<{
@@ -71,6 +75,11 @@ export function parseNewOrder(
     return invalid(
       "EMPTY_CART",
       'items doit contenir au moins un plat : [{ "dishId": 1, "quantity": 2 }]',
+    );
+  if (items.length > MAX_ORDER_LINES)
+    return invalid(
+      "TOO_MANY_ITEMS",
+      `items contient au plus ${MAX_ORDER_LINES} lignes`,
     );
   if (promoCode !== undefined && typeof promoCode !== "string")
     return invalid(
@@ -129,4 +138,14 @@ export function parseStatusUpdate(
       `status doit valoir ${ORDER_STATUSES.join(", ")}`,
     );
   return { status: status as (typeof ORDER_STATUSES)[number] };
+}
+
+export function parseProfileUpdate(
+  body: unknown,
+): Result<{ firstName?: string; phone?: string }> {
+  const { firstName, phone } = obj(body);
+  if (firstName !== undefined && !isFirstName(firstName))
+    return INVALID_FIRST_NAME;
+  if (phone !== undefined && !isPhone(phone)) return INVALID_PHONE;
+  return { firstName: firstName?.trim(), phone };
 }

@@ -26,6 +26,7 @@ Base de données choisie : SQLite, via le module `node:sqlite` intégré à Node
 | Lire une commande | les siennes | celles qu'il livre | toutes |
 | Passer une commande à « livrée » | ✗ | celles qu'il livre | ✓ |
 | Lire un profil | le sien | le sien | tous |
+| Modifier son profil (prénom, téléphone) | le sien | le sien | le sien |
 | Lister toutes les commandes | ✗ | ✗ | ✓ |
 
 - **Décidé :** colonne `role` (`client`, `livreur`, `admin`). Mots de passe hachés avec scrypt et un sel par compte. L'inscription crée toujours un `client` et ne renvoie jamais le hachage. Admins et livreurs viennent uniquement du jeu de données.
@@ -61,3 +62,18 @@ Base de données choisie : SQLite, via le module `node:sqlite` intégré à Node
 - **Décidé :** en plus de la limite par IP du TP 1, les échecs sont comptés par e-mail : au 5e échec, le compte est bloqué 15 minutes (429 + `Retry-After`), même avec le bon mot de passe. Une connexion réussie remet le compteur à zéro. Les e-mails inconnus sont comptés et bloqués pareil. Chaque échec est journalisé (`login_failed` : e-mail, IP, numéro d'essai), jamais le mot de passe.
 - **Pourquoi :** la limite du TP 1 laisse 60 essais par minute et par IP, soit environ 86 000 par jour, et rien n'arrête un attaquant qui change d'IP ; compter par compte l'arrête quelle que soit l'adresse. Bloquer aussi les e-mails inconnus évite de révéler qu'ils n'ont pas de compte. L'e-mail reste dans les journaux pour pouvoir enquêter.
 - **Écarté :** compter seulement par IP (contourné en changeant d'adresse), un blocage définitif (un attaquant pourrait verrouiller n'importe quel compte), Redis pour un seul serveur. Limites connues : un attaquant peut bloquer un compte 15 minutes ; le compteur est en mémoire, propre à chaque serveur.
+
+## Étape 7 — Des champs et des valeurs vérifiés
+
+| Route d'écriture | Champs lus | Valeurs permises | Calculé par le serveur, jamais reçu |
+| --- | --- | --- | --- |
+| `POST /v1/auth/register` | `firstName`, `email`, `phone`, `password` | prénom de 1 à 50 caractères, e-mail valide (254 max), téléphone de 6 à 20 chiffres, espaces ou `+`, mot de passe de 12 à 128 caractères | `id`, `role` (toujours `client`), hachage du mot de passe, `createdAt` |
+| `POST /v1/auth/login` | `email`, `password` | chaînes de 254 et 128 caractères au plus | le jeton (`sub`, `role`, `exp`) |
+| `PATCH /v1/users/:id` (nouvelle) | `firstName`, `phone`, chacun optionnel | les mêmes règles qu'à l'inscription | `role`, `email`, mot de passe, `id`, `createdAt` : non modifiables ici |
+| `POST /v1/restaurants/:id/orders` | `items[].dishId`, `items[].quantity`, `promoCode` | 1 à 20 lignes ; un plat de ce restaurant ; quantité entière de 1 à 50 ; un code promo connu | propriétaire (le jeton), prix unitaires (la base), `discountCents`, `totalCents`, `status` = `pending`, `createdAt` |
+| `POST /v1/orders/:id/payments` | aucun corps, seulement l'en-tête `Idempotency-Key` | une clé non vide | `amountCents` (le total de la commande), `status`, `createdAt` |
+| `PATCH /v1/orders/:id` | `status` | `pending`, `paid` ou `delivered` (422 sinon) ; seul `paid` → `delivered` est accepté (409 sinon) | tout le reste de la commande |
+
+- **Décidé :** chaque parseur de `src/validation.ts` ne lit que les champs de sa ligne et rend un objet neuf ; un autre champ (`role`, `totalCents`, `status` à la création…) est ignoré, pas rejeté. Un champ attendu mais de mauvais type ou hors bornes donne 422 avec un code par champ. Nouvelle route `PATCH /v1/users/:id` : seulement son propre profil, sinon 404 (même pour l'admin), écrite par une requête SQL fixe (`first_name = COALESCE(?, first_name)`), jamais construite à partir des clés reçues. Le panier est limité à 20 lignes. Le contrat est aligné : `delivered` dans les statuts, `INVALID_USER` retiré, `TOO_MANY_ITEMS` ajouté.
+- **Pourquoi :** une liste blanche par route est fermée par défaut : une colonne ajoutée demain (`role`, `courier_id`) ne devient pas modifiable par accident, alors qu'une liste noire oublie toujours la suivante. Ignorer plutôt que rejeter : les applis du TP 1 envoient encore `userId`, les refuser les casserait sans rien protéger, puisque le champ n'est jamais lu. Prix, remise, statut et propriétaire viennent du serveur : les recevoir, c'est laisser le client fixer son prix ou s'attribuer une commande. Les règles du prénom et du téléphone sont écrites une seule fois, partagées avec l'inscription. Chaque ligne du panier coûte une requête en base : sans plafond, un panier de 100 000 lignes en coûterait autant.
+- **Écarté :** rejeter en 422 tout champ inconnu (casse les clients existants) ; un `UPDATE` construit à partir des clés du corps (c'est l'assignation de masse elle-même) ; changer l'e-mail par cette route (c'est l'identifiant de connexion et la clé du blocage de l'étape 6, il faudrait le reconfirmer) ou le mot de passe (il faudrait l'ancien) ; laisser l'admin modifier le profil des autres (aucun besoin, surface en plus) ; `PATCH /v1/users/me` (même effet, mais deux adresses pour une même ressource) ; une bibliothèque de validation comme Zod (une dépendance pour six routes).

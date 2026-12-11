@@ -122,7 +122,9 @@ paths:
   /restaurants/{id}/orders:
     post:
       summary: Créer une commande dans un restaurant
-      description: Le prix est calculé par le serveur à partir des plats en base, jamais envoyé par le client. La commande appartient au compte du jeton.
+      description: |
+        Le prix est calculé par le serveur à partir des plats en base, jamais envoyé par le client. La commande appartient au compte du jeton.
+        Seuls `items` (`dishId`, `quantity`) et `promoCode` sont lus : un prix, une remise, un statut ou un `userId` envoyés sont ignorés.
       parameters:
         - $ref: "#/components/parameters/Id"
       requestBody:
@@ -136,6 +138,7 @@ paths:
                 items:
                   type: array
                   minItems: 1
+                  maxItems: 20
                   items:
                     type: object
                     required: [dishId, quantity]
@@ -169,7 +172,7 @@ paths:
         "422":
           description: |
             Le JSON est lisible mais son contenu est invalide :
-            INVALID_USER, EMPTY_CART, INVALID_DISH, INVALID_QUANTITY, INVALID_PROMO_CODE
+            EMPTY_CART, TOO_MANY_ITEMS, INVALID_DISH, INVALID_QUANTITY, INVALID_PROMO_CODE
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -231,6 +234,52 @@ paths:
               schema: { $ref: "#/components/schemas/PublicUser" }
         "404":
           description: "USER_NOT_FOUND : aucun utilisateur avec cet identifiant"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    patch:
+      summary: Modifier son propre profil
+      description: |
+        Seuls `firstName` et `phone` sont modifiables, chacun optionnel. Tout autre champ (`role`, `email`, `password`, `id`…) est ignoré :
+        le rôle ne vient que du jeu de données. Profil d'un autre, même pour l'admin : 404.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                firstName: { type: string, minLength: 1, maxLength: 50 }
+                phone: { type: string, pattern: "^[0-9 +]{6,20}$" }
+      responses:
+        "200":
+          description: Son compte, après modification
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer }
+                  firstName: { type: string }
+                  email: { type: string }
+                  phone: { type: string }
+                  role: { type: string, enum: [client, livreur, admin] }
+                  createdAt: { type: string, format: date-time }
+        "400":
+          description: "INVALID_JSON : le corps n'est pas un JSON valide"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: "USER_NOT_FOUND : ce n'est pas le profil du compte connecté"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: "INVALID_FIRST_NAME, INVALID_PHONE"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -386,7 +435,7 @@ components:
       required: [id, status, restaurantId, userId, totalCents, createdAt]
       properties:
         id: { type: integer, example: 1 }
-        status: { type: string, enum: [pending, paid] }
+        status: { type: string, enum: [pending, paid, delivered] }
         restaurantId: { type: integer, example: 1 }
         userId: { type: integer, example: 1 }
         totalCents: { type: integer, description: Prix à payer en centimes d'euro, example: 2490 }
@@ -397,7 +446,7 @@ components:
       required: [id, status, restaurant, user, items, discountCents, promoCode, totalCents, createdAt]
       properties:
         id: { type: integer, example: 1 }
-        status: { type: string, enum: [pending, paid] }
+        status: { type: string, enum: [pending, paid, delivered] }
         restaurant:
           type: object
           properties:

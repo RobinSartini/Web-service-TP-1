@@ -350,3 +350,69 @@ test('force brute : un e-mail inconnu se bloque pareil, et un succès remet le c
   assert.equal((await login('user4@miamzy.test', 'motdepasse4')).status, 200);
   assert.equal((await login('user4@miamzy.test', 'mauvais')).status, 401);
 });
+
+test('profil : envoyer "role": "admin" ne change pas le rôle, seuls firstName et phone sont modifiables', async () => {
+  const me = await signAccessToken({ id: 7, role: 'client' });
+  const patch = (id: number, body: unknown) =>
+    raw(`/v1/users/${id}`, { method: 'PATCH', headers: { Authorization: `Bearer ${me}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const row = (id: number) => ({ ...db.prepare('SELECT first_name, email, phone, role, password_hash FROM users WHERE id = ?').get(id) }) as Record<string, string>;
+  const before = row(7);
+
+  const res = await patch(7, { firstName: 'Lina', role: 'admin', email: 'pirate@evil.test', password: 'nouveau-mot-de-passe', id: 20 });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.role, 'client');
+  assert.equal(body.firstName, 'Lina');
+  assert.deepEqual(row(7), { ...before, first_name: 'Lina' });
+
+  assert.equal((await patch(7, { role: 'admin' })).status, 200);
+  assert.equal(row(7).role, 'client');
+
+  const other = row(8);
+  assert.equal((await patch(8, { firstName: 'Pirate' })).status, 404);
+  assert.deepEqual(row(8), other);
+
+  for (const bad of [{ firstName: '' }, { firstName: 42 }, { phone: 'pas-un-numero' }]) {
+    assert.equal((await patch(7, bad)).status, 422, JSON.stringify(bad));
+  }
+  assert.equal(row(7).first_name, 'Lina');
+});
+
+test('commande : quantité négative, nulle ou trop de lignes = 422, rien de créé', async () => {
+  const dishId = dishOf(1).id;
+  const countOrders = () => db.prepare('SELECT COUNT(*) AS n FROM orders').get()?.n;
+  const before = countOrders();
+  for (const items of [[{ dishId, quantity: -3 }], [{ dishId, quantity: 0 }], [{ dishId, quantity: 1.5 }], Array(21).fill({ dishId, quantity: 1 })]) {
+    const res = await post('/v1/restaurants/1/orders', { items });
+    assert.equal(res.status, 422);
+  }
+  assert.equal((await (await post('/v1/restaurants/1/orders', { items: [{ dishId, quantity: -3 }] })).json()).error.code, 'INVALID_QUANTITY');
+  assert.equal(countOrders(), before);
+});
+
+test('commande : le prix, la remise et le statut envoyés par le client sont ignorés', async () => {
+  const dish = dishOf(1);
+  const res = await post('/v1/restaurants/1/orders', {
+    items: [{ dishId: dish.id, quantity: 2, unitPriceCents: 1 }],
+    totalCents: 1, discountCents: 99999, status: 'paid',
+  });
+  assert.equal(res.status, 201);
+  const order = await res.json();
+  assert.equal(order.totalCents, dish.price_cents * 2);
+  assert.equal(order.discountCents, 0);
+  assert.equal(order.items[0].unitPriceCents, dish.price_cents);
+  assert.equal(order.status, 'pending');
+  const saved = db.prepare('SELECT total_cents, status FROM orders WHERE id = ?').get(order.id) as { total_cents: number; status: string };
+  assert.deepEqual({ ...saved }, { total_cents: dish.price_cents * 2, status: 'pending' });
+});
+
+test('statut de commande inconnu = 422, la commande ne change pas', async () => {
+  const courier = await signAccessToken({ id: 19, role: 'livreur' });
+  const order = db.prepare("SELECT id, status FROM orders WHERE courier_id = 19 AND status = 'paid' LIMIT 1").get() as { id: number; status: string };
+  for (const status of ['teleported', 'PAID', '', null, 3]) {
+    const res = await raw(`/v1/orders/${order.id}`, { method: 'PATCH', headers: { Authorization: `Bearer ${courier}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ status }) });
+    assert.equal(res.status, 422, String(status));
+    assert.equal((await res.json()).error.code, 'INVALID_STATUS');
+  }
+  assert.equal((db.prepare('SELECT status FROM orders WHERE id = ?').get(order.id) as { status: string }).status, 'paid');
+});
