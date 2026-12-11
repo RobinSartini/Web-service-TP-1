@@ -1,4 +1,4 @@
-# Études de cas
+# Études de cas, bloc 1 : conception d'API
 
 ## Cas 1 : Les routes de l'intranet
 

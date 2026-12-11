@@ -79,3 +79,7 @@ et le readme, juste comment lancer le projet + quelques curl d'exemple. rajoute 
 ---
 
 relis tout le projet et dis moi si y'a des trucs qui collent pas entre openapi.yaml, le code et DECISIONS.md avant que je rende
+
+---
+
+etudes de cas bloc 2 (securite) : repond a ces questions dans une branche a partir de main "etude de cas" ou un truc comme ca, met l'etude de cas deja faite (REPONSES.md) et celle que tu vas faire la, en les rennomant pour qu'on puisse les differencier, met les dans un dossier etude de cas.
