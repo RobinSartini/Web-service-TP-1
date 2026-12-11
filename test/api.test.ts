@@ -319,3 +319,34 @@ test('rôles : un livreur ne crée ni ne paie de commande', async () => {
   assert.deepEqual([create.status, pay.status], [403, 403]);
   assert.equal(db.prepare('SELECT (SELECT COUNT(*) FROM orders) + (SELECT COUNT(*) FROM payments) AS n').get()?.n, before);
 });
+
+test('force brute : après 5 échecs, 429 + Retry-After, même avec le bon mot de passe, et rien du mot de passe dans les logs', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const email = 'user3@miamzy.test';
+
+  const statuses: number[] = [];
+  for (let i = 0; i < 5; i++) statuses.push((await login(email, `essai-${i}`)).status);
+  const blocked = await login(email, 'motdepasse3');
+  assert.deepEqual([...statuses, blocked.status], [401, 401, 401, 401, 401, 429]);
+  assert.ok(Number(blocked.headers.get('Retry-After')) > 0);
+  assert.equal((await blocked.json()).error.code, 'TOO_MANY_LOGIN_ATTEMPTS');
+
+  const logs = warn.mock.calls.map((call) => String(call.arguments[0]));
+  assert.equal(logs.filter((l) => l.includes('"login_failed"')).length, 5);
+  assert.ok(logs.every((l) => !l.includes('essai-') && !l.includes('motdepasse3')));
+});
+
+test('force brute : un e-mail inconnu se bloque pareil, et un succès remet le compteur à zéro', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const runSix = async (email: string, last: string) => {
+    const out: number[] = [];
+    for (let i = 0; i < 5; i++) out.push((await login(email, 'mauvais')).status);
+    out.push((await login(email, last)).status);
+    return out;
+  };
+  assert.deepEqual(await runSix('fantome@miamzy.test', 'mauvais'), [401, 401, 401, 401, 401, 429]);
+
+  for (let i = 0; i < 4; i++) await login('user4@miamzy.test', 'mauvais');
+  assert.equal((await login('user4@miamzy.test', 'motdepasse4')).status, 200);
+  assert.equal((await login('user4@miamzy.test', 'mauvais')).status, 401);
+});

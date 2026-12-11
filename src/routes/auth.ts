@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import * as q from "../queries.ts";
 import { hashPassword, verifyPassword } from "../db.ts";
+import { clearFailures, lockedForSeconds, recordFailure } from "../lockout.ts";
 import { signAccessToken, TOKEN_TTL_SECONDS } from "../tokens.ts";
 import { fail, type Env } from "../http.ts";
 import { parseLogin, parseRegister } from "../validation.ts";
@@ -41,19 +42,36 @@ auth.post("/login", async (c) => {
   if ("error" in input)
     return fail(c, 422, input.error.code, input.error.message);
 
+  const ip = c.env?.incoming?.socket?.remoteAddress ?? "unknown";
+  const retryAfter = lockedForSeconds(input.email);
+  if (retryAfter) {
+    console.warn(JSON.stringify({ event: "login_blocked", email: input.email, ip }));
+    c.header("Retry-After", String(retryAfter));
+    return fail(
+      c,
+      429,
+      "TOO_MANY_LOGIN_ATTEMPTS",
+      "Trop d'échecs de connexion pour ce compte, réessayez plus tard",
+    );
+  }
+
   const account = q.findCredentials(input.email);
   const valid = verifyPassword(
     input.password,
     account?.password_hash ?? DUMMY_HASH,
   );
-  if (!account || !valid)
+  if (!account || !valid) {
+    const attempts = recordFailure(input.email);
+    console.warn(JSON.stringify({ event: "login_failed", email: input.email, ip, attempts }));
     return fail(
       c,
       401,
       "INVALID_CREDENTIALS",
       "E-mail ou mot de passe incorrect",
     );
+  }
 
+  clearFailures(input.email);
   return c.json({
     accessToken: await signAccessToken({ id: account.id, role: account.role }),
     tokenType: "Bearer",

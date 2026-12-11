@@ -466,3 +466,103 @@ export const PERMISSIONS: Record<string, Role[] | "public"> = {
 };
 ```
 
+## Étape 6 — Une connexion qu'on ne peut pas forcer
+
+### La série de 6 appels sur le même compte
+
+Essai 1, mauvais mot de passe :
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"user5@miamzy.test","password":"essai-1"}'
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:43:42 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 85
+
+{"error":{"code":"INVALID_CREDENTIALS","message":"E-mail ou mot de passe incorrect"}}
+```
+
+Essai 2, mauvais mot de passe :
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"user5@miamzy.test","password":"essai-2"}'
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:43:42 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 85
+
+{"error":{"code":"INVALID_CREDENTIALS","message":"E-mail ou mot de passe incorrect"}}
+```
+
+Essai 3, mauvais mot de passe :
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"user5@miamzy.test","password":"essai-3"}'
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:43:42 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 85
+
+{"error":{"code":"INVALID_CREDENTIALS","message":"E-mail ou mot de passe incorrect"}}
+```
+
+Essai 4, mauvais mot de passe :
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"user5@miamzy.test","password":"essai-4"}'
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:43:42 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 85
+
+{"error":{"code":"INVALID_CREDENTIALS","message":"E-mail ou mot de passe incorrect"}}
+```
+
+Essai 5, mauvais mot de passe :
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"user5@miamzy.test","password":"essai-5"}'
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:43:42 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 85
+
+{"error":{"code":"INVALID_CREDENTIALS","message":"E-mail ou mot de passe incorrect"}}
+```
+
+Essai 6, avec le **bon** mot de passe : bloqué quand même (429 + `Retry-After` en secondes)
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"user5@miamzy.test","password":"motdepasse5"}'
+HTTP/1.1 429 Too Many Requests
+content-type: application/json
+retry-after: 900
+Content-Length: 121
+Date: Fri, 11 Dec 2026 10:43:42 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":{"code":"TOO_MANY_LOGIN_ATTEMPTS","message":"Trop d'échecs de connexion pour ce compte, réessayez plus tard"}}
+```
+
+### Les échecs dans les journaux du serveur, sans le mot de passe tenté
+
+```text
+{"event":"login_failed","email":"user5@miamzy.test","ip":"::ffff:127.0.0.1","attempts":1}
+{"event":"login_failed","email":"user5@miamzy.test","ip":"::ffff:127.0.0.1","attempts":2}
+{"event":"login_failed","email":"user5@miamzy.test","ip":"::ffff:127.0.0.1","attempts":3}
+{"event":"login_failed","email":"user5@miamzy.test","ip":"::ffff:127.0.0.1","attempts":4}
+{"event":"login_failed","email":"user5@miamzy.test","ip":"::ffff:127.0.0.1","attempts":5}
+{"event":"login_blocked","email":"user5@miamzy.test","ip":"::ffff:127.0.0.1"}
+```
+

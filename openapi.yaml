@@ -266,12 +266,20 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: "TOO_MANY_LOGIN_ATTEMPTS : 5 échecs sur ce compte (existant ou non), bloqué 15 min, même avec le bon mot de passe. Ou RATE_LIMITED : plus de 60 requêtes par minute depuis cette IP."
+          headers:
+            Retry-After:
+              description: Secondes avant de pouvoir réessayer
+              schema: { type: integer, example: 900 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "422":
           description: "INVALID_LOGIN_BODY"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
-        "429": { $ref: "#/components/responses/RateLimited" }
 
   /auth/register:
     post:
