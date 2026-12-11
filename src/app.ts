@@ -3,8 +3,10 @@ import { matchedRoutes } from "hono/route";
 import { fail, type Env } from "./http.ts";
 import { PERMISSIONS, type Role } from "./permissions.ts";
 import { readAccessToken } from "./tokens.ts";
-import { isPartnerTokenActive } from "./queries.ts";
+import { isAuthorizationActive, isPartnerTokenActive } from "./queries.ts";
 import { auth } from "./routes/auth.ts";
+import { authorizations } from "./routes/authorizations.ts";
+import { oauth } from "./routes/oauth.ts";
 import { orders } from "./routes/orders.ts";
 import { admin } from "./routes/admin.ts";
 import { restaurants } from "./routes/restaurants.ts";
@@ -52,7 +54,11 @@ app.use("*", async (c, next) => {
     );
   }
   const user = await readAccessToken(header.slice("Bearer ".length));
-  if (!user || (user.role === "partner" && !isPartnerTokenActive(user.id))) {
+  if (
+    !user ||
+    (user.role === "partner" && !isPartnerTokenActive(user.id)) ||
+    (user.role === "app" && !isAuthorizationActive(user.id))
+  ) {
     c.header("WWW-Authenticate", 'Bearer error="invalid_token"');
     return fail(c, 401, "INVALID_TOKEN", "Jeton invalide ou expiré");
   }
@@ -86,6 +92,8 @@ app.notFound((c) =>
 // Routes
 app.route("/v1/admin", admin);
 app.route("/v1/auth", auth);
+app.route("/v1/authorizations", authorizations);
+app.route("/v1/oauth", oauth);
 app.route("/v1/orders", orders);
 app.route("/v1/restaurants", restaurants);
 app.route("/v1/users", users);

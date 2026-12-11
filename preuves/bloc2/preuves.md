@@ -1156,3 +1156,85 @@ $ npm test
 ```
 
 Les 8 premiers sont ceux du TP 1 ; les 2 derniers sont les attaques ajoutées à cette étape (bonne clé mais autre algorithme, jeton partenaire expiré ; injection SQL dans l'e-mail de connexion et dans l'identifiant de l'URL).
+
+## Étape 12 (bonus) — L'écran d'autorisation
+
+Parcours fait avec l'API (`npm start`, port 3000) et l'application partenaire de démonstration (`npm run demo:partner`, port 4000), client `user1@miamzy.test`. Le jeton du client est rangé dans `$T_CLIENT`, celui d'un autre client (`user2`) dans `$T_OTHER`.
+
+### Capture 1 — La page « StatResto souhaite lire vos commandes : Refuser / Autoriser »
+
+![Page d'accord de Miamzy](etape12-1-accord.jpg)
+
+Refuser renvoie chez StatResto sans rien lui donner :
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/oauth/authorize -d 'client_id=statresto&redirect_uri=http%3A%2F%2Flocalhost%3A4000%2Fcallback&state=abc&decision=deny'
+HTTP/1.1 302 Found
+location: http://localhost:4000/callback?error=access_denied&state=abc
+```
+
+Une adresse de retour qui n'est pas celle enregistrée pour StatResto : 400, aucune redirection, donc aucun code ne part ailleurs :
+
+```http
+$ curl -s -i 'http://127.0.0.1:3000/v1/oauth/authorize?client_id=statresto&redirect_uri=https%3A%2F%2Fevil.test%2Fvol'
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+
+{"error":{"code":"INVALID_CLIENT","message":"client_id inconnu ou redirect_uri différente de celle enregistrée"}}
+```
+
+### Capture 2 — Après « Autoriser », StatResto lit les commandes de ce client
+
+![StatResto affiche les commandes du client](etape12-2-autorise.jpg)
+
+« Autoriser » renvoie vers `http://localhost:4000/callback?code=…&state=…` ; StatResto échange ce code (`POST /v1/oauth/token`) contre un jeton `role: app` limité aux commandes de `user1`. Le client voit l'accord donné :
+
+```http
+$ curl -s -i http://127.0.0.1:3000/v1/authorizations -H "Authorization: Bearer $T_CLIENT"
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 12:56:08 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 93
+
+{"data":[{"id":1,"app":"StatResto","createdAt":"2026-12-11T12:55:58.776Z","revokedAt":null}]}
+```
+
+### Capture 3 — Le client retire son accord : le jeton de StatResto est refusé
+
+Un autre client ne peut pas retirer cet accord ; son propriétaire, oui :
+
+```http
+$ curl -s -i -X DELETE http://127.0.0.1:3000/v1/authorizations/1 -H "Authorization: Bearer $T_OTHER"
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 12:56:08 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 90
+
+{"error":{"code":"AUTHORIZATION_NOT_FOUND","message":"Aucun accord avec cet identifiant"}}
+
+$ curl -s -i -X DELETE http://127.0.0.1:3000/v1/authorizations/1 -H "Authorization: Bearer $T_CLIENT"
+HTTP/1.1 204 No Content
+Date: Fri, 11 Dec 2026 12:56:08 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+```
+
+« Relire » sur StatResto : Miamzy répond 401, la page du partenaire affiche « Miamzy refuse l'accès (401) : l'accord a été retiré ».
+
+![StatResto refusé après le retrait de l'accord](etape12-3-revoque.jpg)
+
+### Les mêmes cas, rejoués par `npm test`
+
+```text
+✔ écran d'autorisation : la page demande l'accord, refuse une application ou une adresse de retour inconnue
+✔ écran d'autorisation : Refuser renvoie access_denied, un mauvais mot de passe ne donne aucun code
+✔ écran d'autorisation : Autoriser donne un jeton qui lit les commandes de ce client, et rien d'autre
+✔ écran d'autorisation : le client révoque son accord, le jeton est refusé, un autre client ne peut pas le révoquer
+ℹ tests 40
+ℹ pass 40
+ℹ fail 0
+```

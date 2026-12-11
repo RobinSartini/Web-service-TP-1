@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "scripts": {
     "start": "node --env-file=.env src/server.ts",
+    "demo:partner": "node demo/partner.ts",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc"
   },

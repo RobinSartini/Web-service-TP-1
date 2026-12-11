@@ -614,3 +614,119 @@ test('injection SQL hors recherche : dans l\'e-mail de connexion ou l\'identifia
   }
   assert.equal(users(), before);
 });
+
+const REDIRECT = 'http://localhost:4000/callback';
+const consent = (form: Record<string, string>) =>
+  raw('/v1/oauth/authorize', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString() });
+const exchange = (body: unknown) =>
+  raw('/v1/oauth/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const codeFor = async (email: string) => {
+  const res = await consent({ client_id: 'statresto', redirect_uri: REDIRECT, state: 's1', decision: 'allow', email, password: seedPassword });
+  assert.equal(res.status, 302);
+  return new URL(res.headers.get('Location') ?? '').searchParams.get('code') ?? '';
+};
+const appTokenFor = async (email: string) =>
+  (await (await exchange({ code: await codeFor(email), client_id: 'statresto', redirect_uri: REDIRECT })).json()).accessToken as string;
+const countAuthorizations = () => db.prepare('SELECT COUNT(*) AS n FROM authorizations').get()?.n;
+
+test('écran d\'autorisation : la page demande l\'accord, refuse une application ou une adresse de retour inconnue', async () => {
+  const page = await raw(`/v1/oauth/authorize?client_id=statresto&redirect_uri=${encodeURIComponent(REDIRECT)}&state=${encodeURIComponent('"><script>alert(1)</script>')}`);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('Content-Type') ?? '', /text\/html/);
+  assert.equal(page.headers.get('X-Frame-Options'), 'DENY');
+  const body = await page.text();
+  for (const text of ['StatResto souhaite lire vos commandes', '>Refuser<', '>Autoriser<']) assert.ok(body.includes(text), text);
+  assert.ok(!body.includes('<script>'));
+
+  for (const query of ['client_id=inconnue&redirect_uri=' + encodeURIComponent(REDIRECT), 'client_id=statresto&redirect_uri=' + encodeURIComponent('https://evil.test/vol')]) {
+    const res = await raw(`/v1/oauth/authorize?${query}`);
+    assert.equal(res.status, 400, query);
+    assert.equal((await res.json()).error.code, 'INVALID_CLIENT');
+  }
+  const before = countAuthorizations();
+  const stolen = await consent({ client_id: 'statresto', redirect_uri: 'https://evil.test/vol', decision: 'allow', email: 'user6@miamzy.test', password: seedPassword });
+  assert.equal(stolen.status, 400);
+  assert.equal(stolen.headers.get('Location'), null);
+  assert.equal(countAuthorizations(), before);
+});
+
+test('écran d\'autorisation : Refuser renvoie access_denied, un mauvais mot de passe ne donne aucun code', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const before = countAuthorizations();
+  const denied = await consent({ client_id: 'statresto', redirect_uri: REDIRECT, state: 's1', decision: 'deny' });
+  assert.equal(denied.status, 302);
+  assert.equal(denied.headers.get('Location'), `${REDIRECT}?error=access_denied&state=s1`);
+
+  const wrong = await consent({ client_id: 'statresto', redirect_uri: REDIRECT, decision: 'allow', email: 'user6@miamzy.test', password: 'mauvais' });
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.headers.get('Location'), null);
+  assert.ok((await wrong.text()).includes('E-mail ou mot de passe incorrect'));
+  assert.equal(countAuthorizations(), before);
+});
+
+test('écran d\'autorisation : Autoriser donne un jeton qui lit les commandes de ce client, et rien d\'autre', async () => {
+  const code = await codeFor('user6@miamzy.test');
+  const res = await exchange({ code, client_id: 'statresto', redirect_uri: REDIRECT });
+  assert.equal(res.status, 200);
+  const { accessToken } = await res.json();
+  const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString());
+  assert.deepEqual(Object.keys(claims).sort(), ['exp', 'iat', 'role', 'sub', 'user_id']);
+  assert.deepEqual([claims.role, claims.user_id], ['app', 6]);
+
+  assert.equal((await exchange({ code, client_id: 'statresto', redirect_uri: REDIRECT })).status, 400);
+  const burned = await codeFor('user6@miamzy.test');
+  assert.equal((await exchange({ code: burned, client_id: 'statresto', redirect_uri: 'https://evil.test/vol' })).status, 400);
+  assert.equal((await exchange({ code: burned, client_id: 'statresto', redirect_uri: REDIRECT })).status, 400);
+
+  const list = await (await asPartner(accessToken, '/v1/orders?limit=100')).json();
+  assert.ok(list.data.length > 0);
+  assert.ok(list.data.every((o: { userId: number }) => o.userId === 6));
+  const own = db.prepare("SELECT id FROM orders WHERE user_id = 6 AND status = 'pending' LIMIT 1").get() as { id: number };
+  const other = db.prepare('SELECT id FROM orders WHERE user_id = 9 LIMIT 1').get() as { id: number };
+  assert.equal((await asPartner(accessToken, `/v1/orders/${own.id}`)).status, 200);
+  assert.equal((await asPartner(accessToken, `/v1/orders/${other.id}`)).status, 404);
+
+  const countRows = () => db.prepare('SELECT (SELECT COUNT(*) FROM orders) + (SELECT COUNT(*) FROM payments) + (SELECT COUNT(*) FROM authorizations) AS n').get()?.n;
+  const before = countRows();
+  const attempts: [string, string, unknown?][] = [
+    ['POST', '/v1/restaurants/1/orders', { items: [{ dishId: dishOf(1).id, quantity: 1 }] }],
+    ['POST', `/v1/orders/${own.id}/payments`],
+    ['PATCH', `/v1/orders/${own.id}`, { status: 'delivered' }],
+    ['GET', '/v1/users/6'],
+    ['PATCH', '/v1/users/6', { firstName: 'Pirate' }],
+    ['GET', '/v1/authorizations'],
+    ['DELETE', `/v1/authorizations/${claims.sub}`],
+    ['GET', '/v1/admin/orders'],
+    ['GET', '/v1/restaurants/1/orders'],
+  ];
+  for (const [method, path, body] of attempts) {
+    const res = await asPartner(accessToken, path, { method, headers: { 'Idempotency-Key': `app-${path}` }, body: body === undefined ? undefined : JSON.stringify(body) });
+    assert.equal(res.status, 403, `${method} ${path}`);
+  }
+  assert.equal(countRows(), before);
+  assert.equal((db.prepare('SELECT status FROM orders WHERE id = ?').get(own.id) as { status: string }).status, 'pending');
+});
+
+test('écran d\'autorisation : le client révoque son accord, le jeton est refusé, un autre client ne peut pas le révoquer', async () => {
+  const first = await appTokenFor('user6@miamzy.test');
+  const second = await appTokenFor('user6@miamzy.test');
+  const idOf = (token: string) => Number(JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub);
+  const as = async (userId: number, path: string, method = 'GET') =>
+    raw(path, { method, headers: { Authorization: `Bearer ${await signAccessToken({ id: userId, role: 'client' })}` } });
+
+  const mine = (await (await as(6, '/v1/authorizations')).json()).data;
+  const entry = mine.find((a: { id: number }) => a.id === idOf(first));
+  assert.deepEqual([entry.app, entry.revokedAt], ['StatResto', null]);
+  assert.deepEqual((await (await as(9, '/v1/authorizations')).json()).data, []);
+
+  assert.equal((await as(9, `/v1/authorizations/${idOf(first)}`, 'DELETE')).status, 404);
+  assert.equal((await asPartner(first, '/v1/orders')).status, 200);
+
+  assert.equal((await as(6, `/v1/authorizations/${idOf(first)}`, 'DELETE')).status, 204);
+  const refused = await asPartner(first, '/v1/orders');
+  assert.equal(refused.status, 401);
+  assert.equal((await refused.json()).error.code, 'INVALID_TOKEN');
+  assert.equal((await asPartner(second, '/v1/orders')).status, 200);
+  assert.ok((await (await as(6, '/v1/authorizations')).json()).data.find((a: { id: number }) => a.id === idOf(first)).revokedAt);
+  assert.equal((await as(6, '/v1/authorizations/999999', 'DELETE')).status, 404);
+});

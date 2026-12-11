@@ -27,6 +27,7 @@ function orderScope(user: AuthUser): [string, number[]] {
   if (user.role === "admin") return ["1 = 1", []];
   if (user.role === "client") return ["o.user_id = ?", [user.id]];
   if (user.role === "livreur") return ["o.courier_id = ?", [user.id]];
+  if (user.role === "app") return ["o.user_id = ?", [user.userId ?? 0]];
   return ["0 = 1", []];
 }
 
@@ -237,4 +238,31 @@ export const revokePartnerToken = (id: number) =>
 export const isPartnerTokenActive = (id: number) =>
   !!db
     .prepare("SELECT 1 FROM partner_tokens WHERE id = ? AND revoked_at IS NULL")
+    .get(id);
+
+export const insertAuthorization = (app: string, userId: number) =>
+  Number(
+    db
+      .prepare("INSERT INTO authorizations (app, user_id, created_at) VALUES (?, ?, ?)")
+      .run(app, userId, new Date().toISOString()).lastInsertRowid,
+  );
+
+export const listAuthorizations = (userId: number) =>
+  db
+    .prepare(
+      "SELECT id, app, created_at, revoked_at FROM authorizations WHERE user_id = ? ORDER BY id",
+    )
+    .all(userId) as { id: number; app: string; created_at: string; revoked_at: string | null }[];
+
+// The user id is in the WHERE clause: revoking someone else's authorization changes nothing (404).
+export const revokeAuthorization = (id: number, userId: number) =>
+  db
+    .prepare(
+      "UPDATE authorizations SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND user_id = ?",
+    )
+    .run(new Date().toISOString(), id, userId).changes === 1;
+
+export const isAuthorizationActive = (id: number) =>
+  !!db
+    .prepare("SELECT 1 FROM authorizations WHERE id = ? AND revoked_at IS NULL")
     .get(id);

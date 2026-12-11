@@ -55,6 +55,13 @@ db.exec(`
     created_at TEXT NOT NULL,
     revoked_at TEXT
   );
+  CREATE TABLE IF NOT EXISTS authorizations (
+    id INTEGER PRIMARY KEY,
+    app TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+  );
 `);
 
 if (!db.prepare("SELECT 1 FROM users LIMIT 1").get()) seed();

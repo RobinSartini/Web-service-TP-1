@@ -406,6 +406,146 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "429": { $ref: "#/components/responses/RateLimited" }
 
+  /oauth/authorize:
+    get:
+      summary: Page d'accord affichée au client
+      security: []
+      description: |
+        Page HTML « StatResto souhaite lire vos commandes : Refuser / Autoriser ». Le client y tape son e-mail et son mot de passe Miamzy, jamais chez le partenaire.
+        `client_id` doit être une application enregistrée et `redirect_uri` exactement l'adresse enregistrée pour elle, sinon 400 sans redirection.
+        Ne peut pas être affichée dans un cadre (`X-Frame-Options: DENY`).
+      parameters:
+        - { name: client_id, in: query, required: true, schema: { type: string, example: statresto } }
+        - { name: redirect_uri, in: query, required: true, schema: { type: string, example: "http://localhost:4000/callback" } }
+        - { name: state, in: query, description: Valeur du partenaire, renvoyée telle quelle, schema: { type: string, maxLength: 200 } }
+      responses:
+        "200":
+          description: La page d'accord
+          content:
+            text/html: { schema: { type: string } }
+        "400":
+          description: "INVALID_CLIENT : application inconnue ou adresse de retour différente de celle enregistrée"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+    post:
+      summary: Réponse du client (envoi du formulaire)
+      security: []
+      description: |
+        `decision=deny` : redirection vers `redirect_uri?error=access_denied&state=…`.
+        `decision=allow` avec les bons identifiants : redirection vers `redirect_uri?code=…&state=…`, code à usage unique valable 60 s.
+        Mêmes règles de blocage que `POST /auth/login` (5 échecs = 15 min).
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [client_id, redirect_uri, decision]
+              properties:
+                client_id: { type: string }
+                redirect_uri: { type: string }
+                state: { type: string, maxLength: 200 }
+                decision: { type: string, enum: [allow, deny] }
+                email: { type: string }
+                password: { type: string, format: password }
+      responses:
+        "302":
+          description: Retour vers l'application, avec `code` ou `error=access_denied`
+          headers:
+            Location: { schema: { type: string } }
+        "400":
+          description: "INVALID_CLIENT, sans redirection"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Mauvais identifiants, la page est réaffichée avec un message, aucun code
+          content:
+            text/html: { schema: { type: string } }
+        "429":
+          description: Trop d'échecs sur ce compte, la page est réaffichée avec un message
+          content:
+            text/html: { schema: { type: string } }
+
+  /oauth/token:
+    post:
+      summary: Échanger le code contre un jeton (appelé par l'application)
+      security: []
+      description: |
+        Rend un jeton JWT `role: app` valable 30 jours : il ne permet que `GET /orders` et `GET /orders/{id}`, limités aux commandes du client qui a donné son accord.
+        Il contient `sub` (identifiant de l'accord), `role`, `user_id`, `iat`, `exp`. Il est refusé (401) dès que le client retire son accord.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, client_id, redirect_uri]
+              properties:
+                code: { type: string }
+                client_id: { type: string, example: statresto }
+                redirect_uri: { type: string, example: "http://localhost:4000/callback" }
+      responses:
+        "200":
+          description: Le jeton limité
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accessToken: { type: string }
+                  tokenType: { type: string, enum: [Bearer] }
+                  expiresIn: { type: integer, example: 2592000 }
+        "400":
+          description: "INVALID_GRANT : code inconnu, expiré, déjà utilisé, ou émis pour une autre application ou adresse"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /authorizations:
+    get:
+      summary: Lister les accords que j'ai donnés à des applications
+      description: Seulement ceux de l'utilisateur du jeton. Refusé (403) à un jeton d'application.
+      responses:
+        "200":
+          description: Les accords, révoqués compris
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        app: { type: string, example: StatResto }
+                        createdAt: { type: string, format: date-time }
+                        revokedAt: { type: string, format: date-time, nullable: true }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /authorizations/{id}:
+    delete:
+      summary: Retirer mon accord à une application
+      description: Le jeton de cette application est refusé (401 INVALID_TOKEN) dès la requête suivante. L'accord d'un autre utilisateur renvoie 404.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "204":
+          description: Accord retiré
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: "AUTHORIZATION_NOT_FOUND : aucun accord de cet utilisateur avec cet identifiant"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
   /auth/login:
     post:
       summary: Se connecter et obtenir un jeton d'accès
@@ -506,7 +646,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: "Jeton d'un utilisateur (`POST /auth/login`, 15 min) ou d'un partenaire (`POST /admin/partner-tokens`, 30 jours, lecture des commandes d'un restaurant). Sans jeton : 401 UNAUTHENTICATED. Jeton invalide, modifié, expiré ou révoqué : 401 INVALID_TOKEN."
+      description: "Jeton d'un utilisateur (`POST /auth/login`, 15 min) ou d'un partenaire (`POST /admin/partner-tokens`, 30 jours, lecture des commandes d'un restaurant), ou d'une application autorisée par un client (`POST /oauth/token`, 30 jours, lecture des commandes de ce client). Sans jeton : 401 UNAUTHENTICATED. Jeton invalide, modifié, expiré ou révoqué : 401 INVALID_TOKEN."
 
   parameters:
     Id:

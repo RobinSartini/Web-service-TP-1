@@ -1,4 +1,4 @@
-export type Role = "client" | "livreur" | "admin" | "partner";
+export type Role = "client" | "livreur" | "admin" | "partner" | "app";
 
 const ALL: Role[] = ["client", "livreur", "admin"];
 
@@ -6,8 +6,13 @@ const ALL: Role[] = ["client", "livreur", "admin"];
 export const PERMISSIONS: Record<string, Role[] | "public"> = {
   "POST /v1/auth/register": "public",
   "POST /v1/auth/login": "public",
-  "GET /v1/orders": ALL,
-  "GET /v1/orders/:id{[0-9]+}": ALL,
+  "GET /v1/oauth/authorize": "public",
+  "POST /v1/oauth/authorize": "public",
+  "POST /v1/oauth/token": "public",
+  "GET /v1/authorizations": ALL,
+  "DELETE /v1/authorizations/:id{[0-9]+}": ALL,
+  "GET /v1/orders": [...ALL, "app"],
+  "GET /v1/orders/:id{[0-9]+}": [...ALL, "app"],
   "PATCH /v1/orders/:id{[0-9]+}": ["livreur", "admin"],
   "POST /v1/orders/:id{[0-9]+}/payments": ["client"],
   "GET /v1/restaurants": ALL,

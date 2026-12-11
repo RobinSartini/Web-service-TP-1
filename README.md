@@ -65,6 +65,25 @@ En production, ces valeurs sont des variables d'environnement de l'hébergeur ; 
 
 Le contrat est dans [openapi.yaml](openapi.yaml) (lisible sur https://editor.swagger.io), les choix dans [DECISIONS.md](DECISIONS.md).
 
+## Écran d'autorisation (démo du bonus)
+
+Un client autorise lui-même l'application StatResto à lire ses commandes, puis retire son accord. Dans deux terminaux :
+
+```bash
+npm start              # l'API, port 3000
+npm run demo:partner   # StatResto, l'application partenaire de démonstration, port 4000
+```
+
+1. Ouvrir http://localhost:4000 et cliquer « Connecter mon compte Miamzy ».
+2. Sur la page de Miamzy, taper `user1@miamzy.test` et `SEED_PASSWORD`, puis « Autoriser » (ou « Refuser »).
+3. StatResto affiche les commandes de ce client.
+4. Le client retire son accord (avec son propre jeton `$TOKEN`), puis « Relire » sur StatResto renvoie un refus :
+
+```bash
+curl localhost:3000/v1/authorizations -H "Authorization: Bearer $TOKEN"
+curl -X DELETE localhost:3000/v1/authorizations/1 -H "Authorization: Bearer $TOKEN"
+```
+
 ## Exemples
 
 Toutes les routes sauf l'inscription et la connexion demandent un jeton (`$TOKEN`, voir « Comptes de démo ») :
