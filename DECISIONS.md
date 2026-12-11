@@ -14,3 +14,35 @@ Base de données choisie : SQLite, via le module `node:sqlite` intégré à Node
 | 6 | Compteur par adresse IP, fenêtre fixe de 60 s, 60 requêtes par minute. C'est le premier middleware, donc il passe avant toute requête SQL. Au-delà : 429 avec `Retry-After`. **Avec 3 serveurs**, le compteur en mémoire (`Map`) serait propre à chaque serveur, et un client pourrait faire jusqu'à 3 × 60 requêtes. Il faudrait alors un compteur partagé dans Redis (`INCR` + `EXPIRE`). | Sans authentification, l'IP est le seul identifiant que le client ne peut pas falsifier. Une appli normale fait au plus environ une requête par seconde. Placé en premier, le contrôle fait qu'une requête refusée ne coûte rien à la base. Limite connue : 800 étudiants derrière une même IP se partagent les 60 requêtes, on comptera par utilisateur au bloc 2. | Compter avec un en-tête envoyé par le client (il suffit d'en changer à chaque requête). Mettre Redis dès maintenant pour un seul serveur. |
 | 7 | Champ optionnel `promoCode` à la création de commande. Ajout de `discountCents` et `promoCode` dans la réponse, `totalCents` reste le prix à payer. Pas de v2. Les codes sont dans une constante (`BIENVENUE10` = 10 %), et un code inconnu renvoie 422. | Il n'y a que des ajouts optionnels : les 40 000 applis installées n'envoient pas ce champ et ignorent les nouveaux, donc rien ne casse. Une v2 ne sert que pour un changement cassant. | Renommer `totalCents` (cassant). Créer une v2. Une table `promo_codes` (utile seulement quand le métier voudra créer des codes sans redéployer). |
 | 8 | 7 tests avec `node:test` (intégré à Node), lancés par `npm test` : double paiement, liste plafonnée et page suivante, profil sans fuite (y compris dans la commande), 404, JSON illisible et panier vide avec la même forme d'erreur, création en 201 avec code promo, rate limit. | Ce sont les protections qu'on peut casser sans s'en rendre compte. Chaque test vérifie le contenu, pas seulement le statut : nombre de paiements en base, clés exactes de l'objet, total calculé. | Jest ou Vitest, qui ajouteraient une dépendance sans rien apporter de plus. |
+
+# Journal de décisions, bloc 2 — Groupe : Robin Sartini, Nathan Martel, Axel Augis
+
+## Étape 1 — Comptes et rôles
+
+Tableau des rôles et des droits :
+
+| Action | client | livreur | admin |
+| --- | --- | --- | --- |
+| S'inscrire, se connecter | ✓ | ✓ | ✓ |
+| Créer une commande, la payer | les siennes | ✗ | ✗ |
+| Lire une commande | les siennes | celles qu'il livre | toutes |
+| Passer une commande à « livrée » | ✗ | celles qu'il livre | ✓ |
+| Lire un profil | le sien | le sien | tous |
+| Lister toutes les commandes | ✗ | ✗ | ✓ |
+
+- **Ce qu'on a décidé :**
+  - Une colonne `role` dans `users`, avec `CHECK (role IN ('client', 'livreur', 'admin'))` et la valeur par défaut `client`.
+  - Mots de passe hachés avec **scrypt** (`node:crypto`) et un sel aléatoire de 16 octets par compte, stockés sous la forme `sel:hash`.
+  - La route `POST /v1/auth/register` ne lit que `firstName`, `email`, `phone` et `password`. Elle crée toujours un `client` et renvoie `{ id, firstName, email, role, createdAt }`, sans le hachage.
+  - Mot de passe de 12 à 128 caractères. Un e-mail déjà pris renvoie 409.
+  - Les admins et les livreurs ne sont créés que par le jeu de données : 18 clients, 1 livreur (id 19), 1 admin (id 20).
+- **Pourquoi :**
+  - scrypt est lent et consomme beaucoup de mémoire exprès, ce qui rend chaque essai coûteux.
+  - Le sel empêche les tables précalculées et fait qu'un même mot de passe donne deux hachages différents.
+  - La limite de 128 caractères empêche d'envoyer un mot de passe énorme pour faire tourner scrypt longtemps.
+  - Si l'inscription acceptait un `role`, n'importe qui pourrait s'inscrire admin. Le rôle ne vient donc jamais du client, et `INSERT … ON CONFLICT(email) DO NOTHING` évite qu'une course entre deux inscriptions produise un doublon.
+- **Ce qu'on a écarté, et pourquoi :**
+  - Argon2 : un peu meilleur, mais c'est une dépendance native à compiler.
+  - bcrypt : tronque les mots de passe au-delà de 72 octets.
+  - SHA-256, avec ou sans sel : trop rapide.
+  - Une route de création d'admin, même réservée aux admins : c'est une surface d'attaque en plus.

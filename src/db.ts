@@ -10,6 +10,7 @@ db.exec(`
     email TEXT NOT NULL UNIQUE,
     phone TEXT NOT NULL,
     password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'client' CHECK (role IN ('client', 'livreur', 'admin')),
     created_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS restaurants (
@@ -50,6 +51,12 @@ db.exec(`
 
 if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) seed();
 
+// scrypt : lent et gourmand en mémoire exprès, contrairement à SHA-256 qui se teste par milliards/s sur GPU
+export function hashPassword(password: string) {
+  const salt = randomBytes(16).toString('hex');
+  return `${salt}:${scryptSync(password, salt, 32).toString('hex')}`;
+}
+
 function seed() {
   const names = ['Léa', 'Samir', 'Tom', 'Sarah', 'Karim', 'Inès', 'Hugo', 'Chloé', 'Yanis', 'Emma'];
   const cities = ['Nantes', 'Lyon', 'Paris', 'Lille'];
@@ -58,11 +65,11 @@ function seed() {
   const now = Date.now();
 
   db.exec('BEGIN');
-  const addUser = db.prepare('INSERT INTO users VALUES (?, ?, ?, ?, ?, ?)');
+  const addUser = db.prepare('INSERT INTO users (id, first_name, email, phone, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  // 18 clients, 1 livreur (id 19), 1 admin (id 20) : les admins ne naissent que du seed, jamais de l'API
   for (let i = 1; i <= 20; i++) {
-    const salt = randomBytes(16).toString('hex');
-    const hash = `${salt}:${scryptSync(`motdepasse${i}`, salt, 32).toString('hex')}`;
-    addUser.run(i, pick(names), `user${i}@miamzy.test`, `06 00 00 00 ${String(i).padStart(2, '0')}`, hash, new Date(now).toISOString());
+    const role = i === 20 ? 'admin' : i === 19 ? 'livreur' : 'client';
+    addUser.run(i, pick(names), `user${i}@miamzy.test`, `06 00 00 00 ${String(i).padStart(2, '0')}`, hashPassword(`motdepasse${i}`), role, new Date(now).toISOString());
   }
 
   const addResto = db.prepare('INSERT INTO restaurants VALUES (?, ?, ?)');

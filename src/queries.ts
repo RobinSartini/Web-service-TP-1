@@ -68,3 +68,15 @@ export function insertPayment(orderId: number, key: string, amountCents: number)
 }
 
 export const findUser = (id: number) => db.prepare('SELECT id, first_name, created_at FROM users WHERE id = ?').get(id);
+
+// Le rôle n'est pas un paramètre : toute inscription crée un client. ON CONFLICT évite la course entre deux inscriptions du même e-mail.
+export function insertClient(firstName: string, email: string, phone: string, passwordHash: string) {
+  const { changes, lastInsertRowid } = db.prepare(`
+    INSERT INTO users (first_name, email, phone, password_hash, role, created_at)
+    VALUES (?, ?, ?, ?, 'client', ?) ON CONFLICT(email) DO NOTHING`).run(firstName, email, phone, passwordHash, new Date().toISOString());
+  return changes ? Number(lastInsertRowid) : undefined;
+}
+
+export const findAccount = (id: number) =>
+  db.prepare('SELECT id, first_name, email, role, created_at FROM users WHERE id = ?').get(id) as
+    { id: number; first_name: string; email: string; role: string; created_at: string };

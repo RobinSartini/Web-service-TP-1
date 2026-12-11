@@ -108,3 +108,22 @@ test('transaction en échec : ROLLBACK, la base reste utilisable', async () => {
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payments WHERE order_id = 10').get()?.n, 1);
   assert.equal((await post('/v1/orders/11/payments', {}, { 'Idempotency-Key': 'cle-rollback-3' })).status, 201);
 });
+
+test('inscription : rôle forcé à client, mot de passe jamais renvoyé ni lisible en base', async () => {
+  const res = await post('/v1/auth/register', { firstName: 'Mallory', email: 'mallory@evil.test', phone: '06 11 22 33 44', password: 'un-mot-de-passe-long', role: 'admin' });
+  assert.equal(res.status, 201);
+  const body = await res.json();
+  assert.equal(body.role, 'client');
+  assert.deepEqual(Object.keys(body).sort(), ['createdAt', 'email', 'firstName', 'id', 'role']);
+  const row = db.prepare('SELECT role, password_hash FROM users WHERE id = ?').get(body.id) as { role: string; password_hash: string };
+  assert.equal(row.role, 'client');
+  assert.ok(!row.password_hash.includes('un-mot-de-passe-long'));
+
+  const again = await post('/v1/auth/register', { firstName: 'Mallory', email: 'MALLORY@evil.test', phone: '0611223344', password: 'un-mot-de-passe-long' });
+  assert.equal(again.status, 409);
+  const weak = await post('/v1/auth/register', { firstName: 'Bob', email: 'bob@evil.test', phone: '0611223344', password: 'court' });
+  assert.equal(weak.status, 422);
+
+  const roles = db.prepare('SELECT role, COUNT(*) AS n FROM users WHERE id <= 20 GROUP BY role ORDER BY role').all();
+  assert.deepEqual(roles.map((r) => [r.role, r.n]), [['admin', 1], ['client', 18], ['livreur', 1]]);
+});
