@@ -1,0 +1,61 @@
+import { Hono } from 'hono';
+import * as q from '../queries.ts';
+import type { Payment } from '../queries.ts';
+import { fail, type Env } from '../http.ts';
+
+const PAGE_DEFAULT = 20;
+const PAGE_MAX = 100;
+
+export const orders = new Hono<Env>();
+
+export function getOrder(id: number) {
+  const o = q.findOrder(id);
+  if (!o) return undefined;
+  const items = q.findOrderItems(id);
+  return {
+    id: o.id,
+    status: o.status,
+    restaurant: { id: o.restaurant_id, name: o.restaurant_name },
+    user: { id: o.user_id, firstName: o.first_name },
+    items: items.map((i) => ({ dishId: i.dish_id, name: i.name, quantity: i.quantity, unitPriceCents: i.unit_price_cents })),
+    discountCents: o.discount_cents,
+    promoCode: o.promo_code,
+    totalCents: o.total_cents,
+    createdAt: o.created_at,
+  };
+}
+
+orders.get('/', (c) => {
+  const limit = Math.min(Math.max(parseInt(c.req.query('limit') ?? '') || PAGE_DEFAULT, 1), PAGE_MAX);
+  const cursor = parseInt(c.req.query('cursor') ?? '') || 0;
+  const rows = q.listOrders(cursor, limit);
+  return c.json({
+    data: rows.map((r) => ({ id: r.id, status: r.status, restaurantId: r.restaurant_id, userId: r.user_id, totalCents: r.total_cents, createdAt: r.created_at })),
+    nextCursor: rows.length === limit ? rows[rows.length - 1].id : null,
+  });
+});
+
+orders.get('/:id{[0-9]+}', (c) => {
+  const order = getOrder(Number(c.req.param('id')));
+  return order ? c.json(order) : fail(c, 404, 'ORDER_NOT_FOUND', 'Aucune commande avec cet identifiant');
+});
+
+const paymentJson = (p: Payment) => ({ id: p.id, orderId: p.order_id, amountCents: p.amount_cents, status: 'succeeded', createdAt: p.created_at });
+
+orders.post('/:id{[0-9]+}/payments', (c) => {
+  const orderId = Number(c.req.param('id'));
+  const key = c.req.header('Idempotency-Key');
+  if (!key) return fail(c, 400, 'IDEMPOTENCY_KEY_REQUIRED', 'L\'en-tête Idempotency-Key est obligatoire (un UUID généré par le client, réutilisé à chaque nouvel essai)');
+
+  const existing = q.findPaymentByKey(key);
+  if (existing) {
+    if (existing.order_id !== orderId) return fail(c, 422, 'IDEMPOTENCY_KEY_REUSED', 'Cette clé a déjà servi pour une autre commande');
+    return c.json(paymentJson(existing), 201);
+  }
+
+  const order = q.findOrderForPayment(orderId);
+  if (!order) return fail(c, 404, 'ORDER_NOT_FOUND', 'Aucune commande avec cet identifiant');
+  if (order.status === 'paid') return fail(c, 409, 'ORDER_ALREADY_PAID', 'Cette commande est déjà payée');
+
+  return c.json(paymentJson(q.insertPayment(orderId, key, order.total_cents)), 201);
+});
