@@ -1101,3 +1101,58 @@ ok 34 - partenaire : révoquer un jeton coupe ce partenaire seulement, un jeton 
 # pass 34
 # fail 0
 ```
+
+## Étape 11 — Les tests de sécurité
+
+La règle de chaque test, l'attaque rejouée et le refus vérifié sont dans le tableau de l'étape 11 de [DECISIONS.md](../../DECISIONS.md). Comptes et jetons sont créés par le test lui-même : base en mémoire remplie par le code du serveur, clé de signature et mot de passe tirés au hasard.
+
+### La sortie de `npm test` : 36 tests, TP 1 compris, en une seule commande
+
+```text
+$ npm test
+
+> miamzy-api@1.0.0 test
+> node --test test/*.test.ts
+
+✔ double paiement : 3 envois avec la même clé = 1 seul paiement, 3 réponses identiques
+✔ liste plafonnée : 100 000 demandés, jamais plus de 100, et page suivante
+✔ profil sans fuite : ni e-mail, ni téléphone, ni mot de passe, même via une commande
+✔ 404 sur une commande inexistante, au format d'erreur commun
+✔ erreurs de création : JSON illisible = 400, panier vide = 422, même forme
+✔ création : 201 + Location, et le code promo réduit le prix sans changer la commande normale
+✔ rate limit : 429 avec Retry-After au-delà de 60/min sans bloquer un autre client
+✔ transaction en échec : ROLLBACK, la base reste utilisable
+✔ inscription : rôle forcé à client, mot de passe jamais renvoyé ni lisible en base
+✔ connexion : bons identifiants = 200 et un jeton HS256 de 15 min au plus
+✔ connexion : même 401 que le compte existe ou non
+✔ sans jeton, jeton expiré ou illisible : 401 sur toutes les routes du TP 1
+✔ jetons falsifiés : rôle modifié, sans signature, autre clé = 401, rien de modifié
+✔ chacun ses commandes : deux clients, mêmes requêtes, chacun ne voit que les siennes
+✔ paiement : la clé d'idempotence d'un autre client ne rejoue pas son paiement
+✔ création : la commande appartient au client du jeton, même si le corps dit autre chose
+✔ livreur et admin : le livreur ne voit que ses livraisons, l'admin voit tout
+✔ refus par défaut : chaque route déclarée a une règle dans PERMISSIONS, et inversement
+✔ route admin : admin 200 avec les commandes de tous, client et livreur 403, sans jeton 401
+✔ statut : le livreur passe sa commande payée à « delivered », le client non
+✔ rôles : un livreur ne crée ni ne paie de commande
+✔ force brute : après 5 échecs, 429 + Retry-After, même avec le bon mot de passe, et rien du mot de passe dans les logs
+✔ force brute : un e-mail inconnu se bloque pareil, et un succès remet le compteur à zéro
+✔ profil : envoyer "role": "admin" ne change pas le rôle, seuls firstName et phone sont modifiables
+✔ commande : quantité négative, nulle ou trop de lignes = 422, rien de créé
+✔ commande : le prix, la remise et le statut envoyés par le client sont ignorés
+✔ statut de commande inconnu = 422, la commande ne change pas
+✔ recherche : ?q=piz renvoie les pizzerias, sans tenir compte de la casse
+✔ recherche : une injection SQL ou un joker LIKE ne renvoie rien, la table est intacte
+✔ secrets : sans clé de signature assez longue ni mot de passe du jeu de données, le serveur ne démarre pas
+✔ partenaire : l'admin émet un jeton limité à la lecture des commandes d'un restaurant
+✔ partenaire : 200 sur son restaurant sans donnée client, 403 sur un autre restaurant
+✔ partenaire : créer, payer, livrer ou lire autre chose = 403, rien de modifié
+✔ partenaire : révoquer un jeton coupe ce partenaire seulement, un jeton jamais émis est refusé
+✔ jetons : bonne clé mais autre algorithme, ou jeton partenaire expiré = 401, rien de modifié
+✔ injection SQL hors recherche : dans l'e-mail de connexion ou l'identifiant de l'URL, refusée, table users intacte
+ℹ tests 36
+ℹ pass 36
+ℹ fail 0
+```
+
+Les 8 premiers sont ceux du TP 1 ; les 2 derniers sont les attaques ajoutées à cette étape (bonne clé mais autre algorithme, jeton partenaire expiré ; injection SQL dans l'e-mail de connexion et dans l'identifiant de l'URL).

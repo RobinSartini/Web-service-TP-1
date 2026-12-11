@@ -2,15 +2,56 @@
 
 TypeScript, exécuté directement par Node.js 22.18 ou plus récent (pas de build), avec `node:sqlite` intégré.
 
+## Lancer l'API
+
 ```bash
 npm install
-cp .env.example .env   # puis remplir les deux valeurs ci-dessous
-npm start           # http://localhost:3000, crée et remplit miamzy.db au premier lancement
-npm test            # tests sur une base en mémoire, sans lancer le serveur
-npm run typecheck   # vérification des types avec tsc
+cp .env.example .env   # puis remplir JWT_SECRET et SEED_PASSWORD (voir « Secrets »)
+npm start              # http://localhost:3000, crée et remplit miamzy.db au premier lancement
 ```
 
 Pour repartir d'une base neuve : supprimer `miamzy.db`.
+
+## Lancer les tests
+
+```bash
+npm test            # tous les tests, TP 1 et bloc 2, sur une base en mémoire, sans lancer le serveur
+npm run typecheck   # vérification des types avec tsc
+```
+
+`npm test` n'a besoin ni de `.env` ni du serveur : il crée une base en mémoire, tire au hasard une clé de signature et un mot de passe pour les comptes du jeu de données, et rejoue chaque attaque du bloc 2 (jeton absent, falsifié ou d'un autre algorithme, commande d'un autre, route d'un autre rôle, force brute, assignation de masse, injection SQL, jeton partenaire hors de son périmètre ou révoqué) en vérifiant le code d'erreur et que rien n'a changé en base.
+
+## Comptes de démo
+
+Au premier lancement, 20 comptes sont créés, tous avec le mot de passe `SEED_PASSWORD` de votre `.env` :
+
+| Compte | Rôle |
+| --- | --- |
+| `user1@miamzy.test` à `user18@miamzy.test` | client |
+| `user19@miamzy.test` | livreur |
+| `user20@miamzy.test` | admin |
+
+Se connecter pour obtenir un jeton (valable 15 min) :
+
+```bash
+set -a; . ./.env; set +a   # charge SEED_PASSWORD dans le shell
+TOKEN=$(curl -s -X POST localhost:3000/v1/auth/login -H "Content-Type: application/json" \
+  -d "{\"email\":\"user1@miamzy.test\",\"password\":\"$SEED_PASSWORD\"}" | node -pe "JSON.parse(require('fs').readFileSync(0)).accessToken")
+```
+
+Créer son propre compte client (le rôle est toujours `client`, quoi que dise le corps) :
+
+```bash
+curl -X POST localhost:3000/v1/auth/register -H "Content-Type: application/json" \
+  -d '{"firstName":"Lina","email":"lina@exemple.test","phone":"0611223344","password":"un-mot-de-passe-long"}'
+```
+
+Émettre un jeton partenaire en lecture seule sur le restaurant 5 (avec le jeton de `user20`, rangé dans `ADMIN_TOKEN`), puis le révoquer avec l'`id` renvoyé :
+
+```bash
+curl -X POST localhost:3000/v1/admin/partner-tokens -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" -d '{"partner":"StatResto","restaurantId":5}'
+curl -X DELETE localhost:3000/v1/admin/partner-tokens/1 -H "Authorization: Bearer $ADMIN_TOKEN"
+```
 
 ## Secrets
 
@@ -26,16 +67,19 @@ Le contrat est dans [openapi.yaml](openapi.yaml) (lisible sur https://editor.swa
 
 ## Exemples
 
+Toutes les routes sauf l'inscription et la connexion demandent un jeton (`$TOKEN`, voir « Comptes de démo ») :
+
 ```bash
-curl localhost:3000/v1/orders?limit=5
-curl localhost:3000/v1/orders/1
-curl localhost:3000/v1/users/1
-curl -X POST localhost:3000/v1/restaurants/1/orders -H "Content-Type: application/json" -d '{"userId":1,"items":[{"dishId":1,"quantity":2}],"promoCode":"BIENVENUE10"}'
-curl -X POST localhost:3000/v1/orders/1/payments -H "Idempotency-Key: 3f1c9a2e-0000-4000-8000-000000000001"
+curl localhost:3000/v1/orders?limit=5 -H "Authorization: Bearer $TOKEN"
+curl localhost:3000/v1/orders/1 -H "Authorization: Bearer $TOKEN"
+curl localhost:3000/v1/users/1 -H "Authorization: Bearer $TOKEN"
+curl "localhost:3000/v1/restaurants?q=piz" -H "Authorization: Bearer $TOKEN"
+curl -X POST localhost:3000/v1/restaurants/1/orders -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"items":[{"dishId":1,"quantity":2}],"promoCode":"BIENVENUE10"}'
+curl -X POST localhost:3000/v1/orders/1/payments -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: 3f1c9a2e-0000-4000-8000-000000000001"
 ```
 
-Rafale de 200 requêtes (étape 6) :
+Rafale de 200 requêtes (étape 6 du TP 1) :
 
 ```bash
-for i in $(seq 1 200); do curl -s -o /dev/null -w "%{http_code}\n" localhost:3000/v1/orders; done | sort | uniq -c
+for i in $(seq 1 200); do curl -s -o /dev/null -w "%{http_code}\n" localhost:3000/v1/orders -H "Authorization: Bearer $TOKEN"; done | sort | uniq -c
 ```

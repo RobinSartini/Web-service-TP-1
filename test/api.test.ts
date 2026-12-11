@@ -575,3 +575,42 @@ test('partenaire : révoquer un jeton coupe ce partenaire seulement, un jeton ja
   const neverIssued = await sign({ sub: '999999', role: 'partner', restaurant_id: 5, iat: now, exp: now + 60 }, process.env.JWT_SECRET ?? '', 'HS256');
   assert.equal((await asPartner(neverIssued, '/v1/restaurants/5/orders')).status, 401);
 });
+
+test('jetons : bonne clé mais autre algorithme, ou jeton partenaire expiré = 401, rien de modifié', async () => {
+  const { sign } = await import('hono/jwt');
+  const secret = process.env.JWT_SECRET ?? '';
+  const now = Math.floor(Date.now() / 1000);
+  const issued = await (await issuePartnerToken({ partner: 'StatResto', restaurantId: 5 })).json();
+  const forged = {
+    hs512Admin: await sign({ sub: '20', role: 'admin', iat: now, exp: now + 60 }, secret, 'HS512'),
+    expiredPartner: await sign({ sub: String(issued.id), role: 'partner', restaurant_id: 5, iat: now - 120, exp: now - 60 }, secret, 'HS256'),
+  };
+  const countTokens = () => db.prepare('SELECT COUNT(*) AS n FROM partner_tokens').get()?.n;
+  const before = countTokens();
+
+  for (const [name, token] of Object.entries(forged)) {
+    const read = await asPartner(token, '/v1/restaurants/5/orders');
+    assert.equal(read.status, 401, name);
+    assert.equal((await read.json()).error.code, 'INVALID_TOKEN', name);
+    const write = await asPartner(token, '/v1/admin/partner-tokens', { method: 'POST', body: JSON.stringify({ partner: 'Pirate', restaurantId: 6 }) });
+    assert.equal(write.status, 401, name);
+  }
+  assert.equal(countTokens(), before);
+});
+
+test('injection SQL hors recherche : dans l\'e-mail de connexion ou l\'identifiant de l\'URL, refusée, table users intacte', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const users = () => db.prepare('SELECT COUNT(*) AS n FROM users').get()?.n;
+  const before = users();
+
+  for (const email of ["' OR '1'='1", "user20@miamzy.test' --", "' UNION SELECT 1, 'admin', '' --"]) {
+    const res = await login(email, "' OR '1'='1");
+    assert.equal(res.status, 401, email);
+    assert.ok(!('accessToken' in (await res.json())), email);
+  }
+  for (const path of ['/v1/users/2 OR 1=1', '/v1/orders/2 OR 1=1', "/v1/users/1; DROP TABLE users; --"]) {
+    const res = await call(path.replaceAll(' ', '%20'));
+    assert.equal(res.status, 404, path);
+  }
+  assert.equal(users(), before);
+});
