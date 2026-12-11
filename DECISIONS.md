@@ -43,3 +43,9 @@ Base de données choisie : SQLite, via le module `node:sqlite` intégré à Node
 - **Décidé :** le jeton n'est lu qu'à un endroit, par `verify(token, secret, "HS256")`, jamais par `decode`. Toute erreur donne 401 `INVALID_TOKEN`.
 - **Pourquoi :** `verify` recalcule la signature, donc un rôle modifié ou une autre clé échouent. Imposer l'algorithme refuse `alg: none`.
 - **Écarté :** lire l'algorithme dans l'en-tête du jeton (c'est l'attaquant qui l'écrit), messages d'erreur détaillés (ils renseignent l'attaquant).
+
+## Étape 4 — Chacun ses commandes
+
+- **Décidé :** l'identité vient uniquement du jeton (`c.get("user")`), jamais du corps ni de l'URL ; `userId` sort du corps de création de commande. Le filtre est dans la requête SQL (`WHERE o.id = ? AND o.user_id = ?`) : client = les siennes, livreur = `courier_id`, admin = tout. La commande, le profil ou le paiement d'un autre renvoie 404. Au paiement, l'appartenance est vérifiée avant la clé d'idempotence.
+- **Pourquoi :** un identifiant envoyé par le client se falsifie, le jeton non. Filtrer en SQL rend impossible qu'une ligne d'un autre sorte, même dans une liste. 404 plutôt que 403 : les identifiants se suivent, un 403 confirmerait que la commande existe. Sans l'ordre appartenance → clé, rejouer la clé d'un autre renvoyait son paiement.
+- **Écarté :** 403 (énumération des commandes), filtrer en code après la requête (un oubli suffit à fuiter), garder `userId` dans le corps en le comparant au jeton (un champ inutile à valider).

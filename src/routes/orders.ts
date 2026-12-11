@@ -2,14 +2,15 @@ import { Hono } from "hono";
 import * as q from "../queries.ts";
 import type { Payment } from "../queries.ts";
 import { fail, type Env } from "../http.ts";
+import type { AuthUser } from "../tokens.ts";
 
 const PAGE_DEFAULT = 20;
 const PAGE_MAX = 100;
 
 export const orders = new Hono<Env>();
 
-export function getOrder(id: number) {
-  const o = q.findOrder(id);
+export function getOrder(id: number, user: AuthUser) {
+  const o = q.findOrder(id, user);
   if (!o) return undefined;
   const items = q.findOrderItems(id);
   return {
@@ -36,7 +37,7 @@ orders.get("/", (c) => {
     PAGE_MAX,
   );
   const cursor = Number.parseInt(c.req.query("cursor") ?? "") || 0;
-  const rows = q.listOrders(cursor, limit);
+  const rows = q.listOrders(cursor, limit, c.get("user"));
   return c.json({
     data: rows.map((r) => ({
       id: r.id,
@@ -51,7 +52,7 @@ orders.get("/", (c) => {
 });
 
 orders.get("/:id{[0-9]+}", (c) => {
-  const order = getOrder(Number(c.req.param("id")));
+  const order = getOrder(Number(c.req.param("id")), c.get("user"));
   return order
     ? c.json(order)
     : fail(c, 404, "ORDER_NOT_FOUND", "Aucune commande avec cet identifiant");
@@ -76,6 +77,16 @@ orders.post("/:id{[0-9]+}/payments", (c) => {
       "L'en-tête Idempotency-Key est obligatoire",
     );
 
+  // Ownership first: otherwise someone else's Idempotency-Key would replay their payment to us.
+  const order = q.findOwnOrderForPayment(orderId, c.get("user").id);
+  if (!order)
+    return fail(
+      c,
+      404,
+      "ORDER_NOT_FOUND",
+      "Aucune commande avec cet identifiant",
+    );
+
   const existing = q.findPaymentByKey(key);
   if (existing) {
     if (existing.order_id !== orderId)
@@ -88,14 +99,6 @@ orders.post("/:id{[0-9]+}/payments", (c) => {
     return c.json(paymentJson(existing), 201);
   }
 
-  const order = q.findOrderForPayment(orderId);
-  if (!order)
-    return fail(
-      c,
-      404,
-      "ORDER_NOT_FOUND",
-      "Aucune commande avec cet identifiant",
-    );
   if (order.status === "paid")
     return fail(c, 409, "ORDER_ALREADY_PAID", "Cette commande est déjà payée");
 

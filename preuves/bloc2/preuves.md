@@ -192,3 +192,172 @@ Le jeton n'est jamais décodé sans vérification : c'est le seul endroit où il
 27:    const payload = await verify(token, secret, "HS256");
 ```
 
+## Étape 4 — Chacun ses commandes
+
+Deux clients connectés par `POST /v1/auth/login` : client 1 (`user1@miamzy.test`) et client 2 (`user2@miamzy.test`). La commande 1 est au client 1, la commande 2 au client 2. `$T1` et `$T2` désignent leurs jetons.
+
+### La liste ne contient que les commandes du client connecté
+
+Client 1 :
+
+```http
+$ curl -s -i 'http://127.0.0.1:3000/v1/orders?limit=3' -H "Authorization: Bearer $T1"
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:30:18 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 369
+
+{"data":[{"id":1,"status":"pending","restaurantId":1,"userId":1,"totalCents":4803,"createdAt":"2026-11-06T17:10:17.539Z"},{"id":19,"status":"pending","restaurantId":19,"userId":1,"totalCents":2046,"createdAt":"2026-11-06T20:10:17.539Z"},{"id":37,"status":"pending","restaurantId":17,"userId":1,"totalCents":1638,"createdAt":"2026-11-06T23:10:17.539Z"}],"nextCursor":37}
+```
+
+Client 2 :
+
+```http
+$ curl -s -i 'http://127.0.0.1:3000/v1/orders?limit=3' -H "Authorization: Bearer $T2"
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:30:18 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 368
+
+{"data":[{"id":2,"status":"pending","restaurantId":2,"userId":2,"totalCents":3858,"createdAt":"2026-11-06T17:20:17.539Z"},{"id":20,"status":"pending","restaurantId":20,"userId":2,"totalCents":2426,"createdAt":"2026-11-06T20:20:17.539Z"},{"id":38,"status":"pending","restaurantId":18,"userId":2,"totalCents":952,"createdAt":"2026-11-06T23:20:17.539Z"}],"nextCursor":38}
+```
+
+### Consulter la commande de l'autre : 404, comme une commande qui n'existe pas
+
+Client 1 lit la commande 2 (au client 2) :
+
+```http
+$ curl -s -i http://127.0.0.1:3000/v1/orders/2 -H "Authorization: Bearer $T1"
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:30:18 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 85
+
+{"error":{"code":"ORDER_NOT_FOUND","message":"Aucune commande avec cet identifiant"}}
+```
+
+Client 2 lit la commande 1 (au client 1) :
+
+```http
+$ curl -s -i http://127.0.0.1:3000/v1/orders/1 -H "Authorization: Bearer $T2"
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:30:18 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 85
+
+{"error":{"code":"ORDER_NOT_FOUND","message":"Aucune commande avec cet identifiant"}}
+```
+
+Pour comparaison, une commande qui n'existe pas :
+
+```http
+$ curl -s -i http://127.0.0.1:3000/v1/orders/999999 -H "Authorization: Bearer $T1"
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:30:18 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 85
+
+{"error":{"code":"ORDER_NOT_FOUND","message":"Aucune commande avec cet identifiant"}}
+```
+
+### Consulter le profil de l'autre : même réponse
+
+Client 1 lit le profil 2, puis le sien :
+
+```http
+$ curl -s -i http://127.0.0.1:3000/v1/users/2 -H "Authorization: Bearer $T1"
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:30:18 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 86
+
+{"error":{"code":"USER_NOT_FOUND","message":"Aucun utilisateur avec cet identifiant"}}
+```
+
+```http
+$ curl -s -i http://127.0.0.1:3000/v1/users/1 -H "Authorization: Bearer $T1"
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:30:18 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 67
+
+{"id":1,"firstName":"Samir","createdAt":"2026-12-11T10:30:17.539Z"}
+```
+
+Client 2 lit le profil 1, puis le sien :
+
+```http
+$ curl -s -i http://127.0.0.1:3000/v1/users/1 -H "Authorization: Bearer $T2"
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:30:18 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 86
+
+{"error":{"code":"USER_NOT_FOUND","message":"Aucun utilisateur avec cet identifiant"}}
+```
+
+```http
+$ curl -s -i http://127.0.0.1:3000/v1/users/2 -H "Authorization: Bearer $T2"
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:30:18 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 66
+
+{"id":2,"firstName":"Emma","createdAt":"2026-12-11T10:30:17.539Z"}
+```
+
+### Payer la commande de l'autre : refusé
+
+Client 1 paie la commande 2 (au client 2) :
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/orders/2/payments -H "Authorization: Bearer $T1" -H 'Idempotency-Key: preuve-vol-1'
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:30:18 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 85
+
+{"error":{"code":"ORDER_NOT_FOUND","message":"Aucune commande avec cet identifiant"}}
+```
+
+Client 2 paie la commande 1 (au client 1) :
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/orders/1/payments -H "Authorization: Bearer $T2" -H 'Idempotency-Key: preuve-vol-2'
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 10:30:18 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 85
+
+{"error":{"code":"ORDER_NOT_FOUND","message":"Aucune commande avec cet identifiant"}}
+```
+
+Aucun paiement n'a été créé :
+
+```text
+$ sqlite3 miamzy.db "SELECT COUNT(*) FROM payments WHERE order_id IN (1, 2)"
+0
+```
+

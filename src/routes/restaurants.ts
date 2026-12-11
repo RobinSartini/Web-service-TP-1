@@ -23,13 +23,6 @@ restaurants.post("/:id{[0-9]+}/orders", async (c) => {
   if ("error" in input)
     return fail(c, 422, input.error.code, input.error.message);
 
-  if (!q.userExists(input.userId))
-    return fail(
-      c,
-      422,
-      "INVALID_USER",
-      "userId doit être l'identifiant d'un utilisateur existant",
-    );
   const percent =
     input.promoCode !== undefined && Object.hasOwn(PROMOS, input.promoCode)
       ? PROMOS[input.promoCode]
@@ -61,8 +54,9 @@ restaurants.post("/:id{[0-9]+}/orders", async (c) => {
   );
   const discount = Math.round((subtotal * percent) / 100);
 
+  const user = c.get("user");
   const orderId = q.insertOrder(
-    input.userId,
+    user.id,
     restaurantId,
     subtotal - discount,
     discount,
@@ -71,5 +65,5 @@ restaurants.post("/:id{[0-9]+}/orders", async (c) => {
   );
 
   c.header("Location", `/v1/orders/${orderId}`);
-  return c.json(getOrder(orderId), 201);
+  return c.json(getOrder(orderId, user), 201);
 });

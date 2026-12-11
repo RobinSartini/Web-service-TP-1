@@ -63,16 +63,10 @@ export function parseRegister(
 export function parseNewOrder(
   body: unknown,
 ): Result<{
-  userId: number;
   items: { dishId: number; quantity: number }[];
   promoCode?: string;
 }> {
-  const { userId, items, promoCode } = obj(body);
-  if (!Number.isInteger(userId))
-    return invalid(
-      "INVALID_USER",
-      "userId doit être l'identifiant d'un utilisateur existant",
-    );
+  const { items, promoCode } = obj(body);
   if (!Array.isArray(items) || items.length === 0)
     return invalid(
       "EMPTY_CART",
@@ -103,7 +97,7 @@ export function parseNewOrder(
       );
     lines.push({ dishId: dishId as number, quantity: quantity as number });
   }
-  return { userId: userId as number, items: lines, promoCode };
+  return { items: lines, promoCode };
 }
 
 export function parseLogin(

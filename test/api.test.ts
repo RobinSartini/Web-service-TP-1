@@ -27,7 +27,7 @@ test('double paiement : 3 envois avec la même clé = 1 seul paiement, 3 répons
   assert.deepEqual(bodies[2], bodies[0]);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payments WHERE order_id = 1').get()?.n, 1);
 
-  const other = await post('/v1/orders/2/payments', {}, { 'Idempotency-Key': 'cle-test-2' });
+  const other = await post('/v1/orders/19/payments', {}, { 'Idempotency-Key': 'cle-test-2' });
   assert.equal(other.status, 201);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payments').get()?.n, 2);
 
@@ -43,7 +43,7 @@ test('liste plafonnée : 100 000 demandés, jamais plus de 100, et page suivante
   const first = await (await call('/v1/orders')).json();
   assert.equal(first.data.length, 20);
   const next = await (await call(`/v1/orders?cursor=${first.nextCursor}`)).json();
-  assert.equal(next.data[0].id, first.data.at(-1).id + 1);
+  assert.ok(next.data[0].id > first.data.at(-1).id);
 
   const negative = await (await call('/v1/orders?limit=-5')).json();
   assert.equal(negative.data.length, 1);
@@ -66,7 +66,7 @@ test('404 sur une commande inexistante, au format d\'erreur commun', async () =>
 test('erreurs de création : JSON illisible = 400, panier vide = 422, même forme', async () => {
   const badJson = await post('/v1/restaurants/1/orders', '{ pas du json');
   assert.equal(badJson.status, 400);
-  const empty = await post('/v1/restaurants/1/orders', { userId: 1, items: [] });
+  const empty = await post('/v1/restaurants/1/orders', { items: [] });
   assert.equal(empty.status, 422);
   for (const body of [await badJson.json(), await empty.json()]) {
     assert.deepEqual(Object.keys(body.error).sort(), ['code', 'message']);
@@ -77,19 +77,19 @@ test('création : 201 + Location, et le code promo réduit le prix sans changer 
   const dish = dishOf(1);
   const items = [{ dishId: dish.id, quantity: 2 }];
 
-  const normal = await post('/v1/restaurants/1/orders', { userId: 1, items });
+  const normal = await post('/v1/restaurants/1/orders', { items });
   assert.equal(normal.status, 201);
   assert.match(normal.headers.get('Location') ?? '', /^\/v1\/orders\/\d+$/);
   const normalBody = await normal.json();
   assert.equal(normalBody.totalCents, dish.price_cents * 2);
   assert.equal(normalBody.discountCents, 0);
 
-  const promo = await (await post('/v1/restaurants/1/orders', { userId: 1, items, promoCode: 'BIENVENUE10' })).json();
+  const promo = await (await post('/v1/restaurants/1/orders', { items, promoCode: 'BIENVENUE10' })).json();
   assert.equal(promo.totalCents, dish.price_cents * 2 - Math.round(dish.price_cents * 2 * 0.1));
 
-  const unknown = await post('/v1/restaurants/1/orders', { userId: 1, items, promoCode: 'FAUX' });
+  const unknown = await post('/v1/restaurants/1/orders', { items, promoCode: 'FAUX' });
   assert.equal(unknown.status, 422);
-  assert.equal((await post('/v1/restaurants/1/orders', { userId: 1, items, promoCode: 'toString' })).status, 422);
+  assert.equal((await post('/v1/restaurants/1/orders', { items, promoCode: 'toString' })).status, 422);
 });
 
 test('rate limit : 429 avec Retry-After au-delà de 60/min sans bloquer un autre client', async () => {
@@ -112,7 +112,7 @@ test('transaction en échec : ROLLBACK, la base reste utilisable', async () => {
   assert.throws(() => insertPayment(10, 'cle-rollback-2', 100));
   assert.equal(db.isTransaction, false);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payments WHERE order_id = 10').get()?.n, 1);
-  assert.equal((await post('/v1/orders/11/payments', {}, { 'Idempotency-Key': 'cle-rollback-3' })).status, 201);
+  assert.equal((await post('/v1/orders/37/payments', {}, { 'Idempotency-Key': 'cle-rollback-3' })).status, 201);
 });
 
 test('inscription : rôle forcé à client, mot de passe jamais renvoyé ni lisible en base', async () => {
@@ -197,4 +197,67 @@ test('jetons falsifiés : rôle modifié, sans signature, autre clé = 401, rien
     assert.equal(write.status, 401, name);
   }
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payments').get()?.n, paymentsBefore);
+});
+
+test('chacun ses commandes : deux clients, mêmes requêtes, chacun ne voit que les siennes', async () => {
+  const tokens = { 1: clientToken, 2: await signAccessToken({ id: 2, role: 'client' }) };
+  const as = (me: 1 | 2, path: string, init: RequestInit = {}) =>
+    raw(path, { ...init, headers: { Authorization: `Bearer ${tokens[me]}`, ...(init.headers as Record<string, string>) } });
+  const ownerOf = (orderId: number) => (db.prepare('SELECT user_id FROM orders WHERE id = ?').get(orderId) as { user_id: number }).user_id;
+  const notFound = await (await as(1, '/v1/orders/999999')).json();
+
+  for (const [me, other] of [[1, 2], [2, 1]] as const) {
+    const list = await (await as(me, '/v1/orders?limit=100')).json();
+    assert.ok(list.data.length > 0);
+    assert.ok(list.data.every((o: { userId: number }) => o.userId === me));
+
+    const otherOrder = db.prepare('SELECT id FROM orders WHERE user_id = ? LIMIT 1').get(other) as { id: number };
+    const read = await as(me, `/v1/orders/${otherOrder.id}`);
+    assert.equal(read.status, 404);
+    assert.deepEqual(await read.json(), notFound);
+
+    const profile = await as(me, `/v1/users/${other}`);
+    assert.equal(profile.status, 404);
+    assert.equal((await as(me, `/v1/users/${me}`)).status, 200);
+
+    const before = db.prepare('SELECT COUNT(*) AS n FROM payments').get()?.n;
+    const pay = await as(me, `/v1/orders/${otherOrder.id}/payments`, { method: 'POST', headers: { 'Idempotency-Key': `vol-${me}` } });
+    assert.equal(pay.status, 404);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM payments').get()?.n, before);
+    assert.equal(ownerOf(otherOrder.id), other);
+  }
+});
+
+test('paiement : la clé d\'idempotence d\'un autre client ne rejoue pas son paiement', async () => {
+  const victimOrder = (db.prepare("SELECT id FROM orders WHERE user_id = 2 AND status = 'pending' LIMIT 1").get() as { id: number }).id;
+  const victim = await signAccessToken({ id: 2, role: 'client' });
+  const paid = await raw(`/v1/orders/${victimOrder}/payments`, { method: 'POST', headers: { Authorization: `Bearer ${victim}`, 'Idempotency-Key': 'cle-de-la-victime' } });
+  assert.equal(paid.status, 201);
+
+  const replay = await post(`/v1/orders/${victimOrder}/payments`, {}, { 'Idempotency-Key': 'cle-de-la-victime' });
+  assert.equal(replay.status, 404);
+  assert.ok(!('amountCents' in (await replay.json())));
+});
+
+test('création : la commande appartient au client du jeton, même si le corps dit autre chose', async () => {
+  const res = await post('/v1/restaurants/1/orders', { userId: 2, items: [{ dishId: dishOf(1).id, quantity: 1 }] });
+  assert.equal(res.status, 201);
+  assert.equal((await res.json()).user.id, 1);
+});
+
+test('livreur et admin : le livreur ne voit que ses livraisons, l\'admin voit tout', async () => {
+  const courier = await signAccessToken({ id: 19, role: 'livreur' });
+  const admin = await signAccessToken({ id: 20, role: 'admin' });
+  const get = (token: string, path: string) => raw(path, { headers: { Authorization: `Bearer ${token}` } });
+
+  const delivered = db.prepare('SELECT id FROM orders WHERE courier_id = 19 LIMIT 1').get() as { id: number };
+  const notDelivered = db.prepare('SELECT id FROM orders WHERE courier_id IS NULL LIMIT 1').get() as { id: number };
+  assert.equal((await get(courier, `/v1/orders/${delivered.id}`)).status, 200);
+  assert.equal((await get(courier, `/v1/orders/${notDelivered.id}`)).status, 404);
+  const courierIds = (await (await get(courier, '/v1/orders?limit=100')).json()).data.map((o: { id: number }) => o.id);
+  const outsideScope = db.prepare(`SELECT COUNT(*) AS n FROM orders WHERE id IN (${courierIds.join(',')}) AND courier_id IS NOT 19`).get()?.n;
+  assert.equal(outsideScope, 0);
+
+  assert.equal((await get(admin, `/v1/orders/${notDelivered.id}`)).status, 200);
+  assert.equal((await get(admin, '/v1/users/2')).status, 200);
 });

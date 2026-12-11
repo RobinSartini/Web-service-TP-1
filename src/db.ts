@@ -27,6 +27,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id),
+    courier_id INTEGER REFERENCES users(id),
     restaurant_id INTEGER NOT NULL REFERENCES restaurants(id),
     status TEXT NOT NULL,
     total_cents INTEGER NOT NULL,
@@ -58,7 +59,10 @@ export function hashPassword(password: string) {
 
 export function verifyPassword(password: string, stored: string) {
   const [salt, hash] = stored.split(":");
-  return timingSafeEqual(scryptSync(password, salt, 32), Buffer.from(hash, "hex"));
+  return timingSafeEqual(
+    scryptSync(password, salt, 32),
+    Buffer.from(hash, "hex"),
+  );
 }
 
 export function defineRoleBasedOnID(id: number) {
@@ -104,6 +108,7 @@ function seed() {
   }
 
   const addResto = db.prepare("INSERT INTO restaurants VALUES (?, ?, ?)");
+
   const addDish = db.prepare(
     "INSERT INTO dishes (restaurant_id, name, price_cents) VALUES (?, ?, ?)",
   );
@@ -117,17 +122,22 @@ function seed() {
     "SELECT id, price_cents FROM dishes WHERE restaurant_id = ?",
   );
   type Dish = { id: number; price_cents: number };
+
   const addOrder = db.prepare(
-    "INSERT INTO orders (user_id, restaurant_id, status, total_cents, created_at) VALUES (?, ?, ?, ?, ?)",
+    "INSERT INTO orders (user_id, courier_id, restaurant_id, status, total_cents, created_at) VALUES (?, ?, ?, ?, ?, ?)",
   );
+
   const addItem = db.prepare("INSERT INTO order_items VALUES (?, ?, ?, ?)");
+  
   for (let o = 0; o < 5000; o++) {
     const restaurantId = 1 + (o % 20);
     const dish = pick(dishesOf.all(restaurantId) as Dish[]);
     const quantity = 1 + Math.floor(Math.random() * 3);
     const createdAt = new Date(now - (5000 - o) * 600_000).toISOString();
+    // Orders belong to the 18 clients; courier 19 delivers one order in five.
     const { lastInsertRowid } = addOrder.run(
-      1 + (o % 20),
+      1 + (o % 18),
+      o % 5 === 0 ? 19 : null,
       restaurantId,
       "pending",
       dish.price_cents * quantity,

@@ -13,6 +13,8 @@ info:
     Historique :
     - Étape 7 (non cassant) : champ optionnel `promoCode` en entrée de la création de commande,
       champs `discountCents` et `promoCode` ajoutés en sortie. `totalCents` reste le prix à payer.
+    - Bloc 2, étape 4 (cassant) : `userId` retiré du corps de création de commande, la commande appartient
+      au compte du jeton. Toutes les routes sont filtrées selon le jeton : la ressource d'un autre renvoie 404.
 servers:
   - url: http://localhost:3000/v1
 
@@ -23,6 +25,7 @@ paths:
   /orders:
     get:
       summary: Lister les commandes
+      description: "Client : les siennes. Livreur : celles qu'il livre. Admin : toutes."
       parameters:
         - name: limit
           in: query
@@ -53,6 +56,7 @@ paths:
   /orders/{id}:
     get:
       summary: Consulter une commande
+      description: "Commande d'un autre : 404, comme une commande inexistante."
       parameters:
         - $ref: "#/components/parameters/Id"
       responses:
@@ -71,7 +75,7 @@ paths:
   /restaurants/{id}/orders:
     post:
       summary: Créer une commande dans un restaurant
-      description: Le prix est calculé par le serveur à partir des plats en base, jamais envoyé par le client.
+      description: Le prix est calculé par le serveur à partir des plats en base, jamais envoyé par le client. La commande appartient au compte du jeton.
       parameters:
         - $ref: "#/components/parameters/Id"
       requestBody:
@@ -80,9 +84,8 @@ paths:
           application/json:
             schema:
               type: object
-              required: [userId, items]
+              required: [items]
               properties:
-                userId: { type: integer, example: 1 }
                 items:
                   type: array
                   minItems: 1
@@ -128,6 +131,7 @@ paths:
   /orders/{id}/payments:
     post:
       summary: Payer une commande
+      description: "Seul le client propriétaire paie. Commande d'un autre : 404, même avec sa clé d'idempotence."
       description: |
         Idempotent grâce à l'en-tête Idempotency-Key. Rejouer la même clé ne crée pas de nouveau paiement
         et renvoie exactement la même réponse (201 et même corps).
@@ -169,7 +173,7 @@ paths:
   /users/{id}:
     get:
       summary: Consulter le profil public d'un utilisateur
-      description: Ne renvoie jamais l'e-mail, le téléphone ni le mot de passe.
+      description: "Ne renvoie jamais l'e-mail, le téléphone ni le mot de passe. Seulement le sien (l'admin voit tous les profils) : sinon 404."
       parameters:
         - $ref: "#/components/parameters/Id"
       responses:
