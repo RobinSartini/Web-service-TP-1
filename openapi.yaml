@@ -181,8 +181,8 @@ paths:
   /orders/{id}/payments:
     post:
       summary: Payer une commande
-      description: "Seul le client propriétaire paie. Commande d'un autre : 404, même avec sa clé d'idempotence."
       description: |
+        Seul le client propriétaire paie. Commande d'un autre : 404, même avec sa clé d'idempotence.
         Idempotent grâce à l'en-tête Idempotency-Key. Rejouer la même clé ne crée pas de nouveau paiement
         et renvoie exactement la même réponse (201 et même corps).
       parameters:
