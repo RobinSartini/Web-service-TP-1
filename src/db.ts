@@ -72,6 +72,11 @@ export function defineRoleBasedOnID(id: number) {
 }
 
 function seed() {
+  const seedPassword = process.env.SEED_PASSWORD ?? "";
+  if (seedPassword.length < 12)
+    throw new Error(
+      "SEED_PASSWORD must be set and at least 12 characters long to seed an empty database",
+    );
   const names = [
     "Léa",
     "Samir",
@@ -123,7 +128,7 @@ function seed() {
       pick(names),
       `user${i}@miamzy.test`,
       `06 00 00 00 ${String(i).padStart(2, "0")}`,
-      hashPassword(`motdepasse${i}`),
+      hashPassword(seedPassword),
       role,
       new Date(now).toISOString(),
     );

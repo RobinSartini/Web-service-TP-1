@@ -784,3 +784,175 @@ ok 29 - recherche : une injection SQL ou un joker LIKE ne renvoie rien, la table
 # pass 29
 # fail 0
 ```
+
+## Étape 9 — Aucun secret dans le code
+
+La liste des secrets, où ils vivent et comment un nouveau membre les obtient est dans [DECISIONS.md](../../DECISIONS.md). Aucune valeur de secret n'apparaît ci-dessous, seulement des noms, des longueurs et des résultats de recherche.
+
+### Le résultat d'une recherche des secrets dans tout l'historique Git
+
+Recherche sur les 15 commits de toutes les branches, locales et distantes (`git fetch --all` juste avant), et sur l'index du commit de cette étape.
+
+Fichiers de secrets ou de base jamais commités : seul l'exemple l'a été.
+
+```text
+$ git log --all --format= --name-only | sort -u | grep -iE '(^|/)\.env|\.db$|\.pem$|\.key$'
+.env.example
+```
+
+Les vraies valeurs de mon `.env` (clé de signature et mot de passe du jeu de données) : introuvables. Le témoin montre que la même commande trouve bien un texte présent dans l'historique.
+
+```text
+$ set -a; . <(tr -d '\r' < .env); set +a
+$ for v in JWT_SECRET SEED_PASSWORD; do
+    if git grep -q -F -e "${!v}" $(git rev-list --all) || git grep -q --cached -F -e "${!v}"; then echo "$v : TROUVÉ"; else echo "$v : introuvable dans l'historique et l'index"; fi
+  done
+JWT_SECRET : introuvable dans l'historique et l'index
+SEED_PASSWORD : introuvable dans l'historique et l'index
+
+$ git grep -q -F -e "Pizzeria Napoli" $(git rev-list --all) && echo "témoin : trouvé"
+témoin : trouvé
+```
+
+Recherche par motifs : mots de passe du jeu de données, clé de test, ligne `.env` avec une valeur, chaîne affectée à `JWT_SECRET` ou `SEED_PASSWORD`, mot de passe de base, clé privée.
+
+```text
+$ P="motdepasse|test-secret|^(JWT_SECRET|SEED_PASSWORD)=.|(JWT_SECRET|SEED_PASSWORD) *= *['\"]|DB_PASSWORD|PRIVATE KEY"
+$ git grep -n -I -E "$P" $(git rev-list --all) | sed -E 's/^[0-9a-f]{40}://' | sort -u | cut -c1-140
+etude-de-cas/bloc-2-securite.md:277:`DB_PASSWORD: "admin123"` : un mot de passe faible, de ceux qu'on trouve dans toutes les listes et qui s
+etude-de-cas/bloc-2-securite.md:290:  DB_PASSWORD: process.env.DB_PASSWORD,
+preuves/bloc2/preuves.md:546:$ curl -s -i -X POST http://127.0.0.1:3000/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"user
+preuves/bloc2/preuves.md:67:$ curl -s -i -X POST http://127.0.0.1:3000/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"user1
+src/db.ts:100:      hashPassword(`motdepasse${i}`),
+src/db.ts:104:      hashPassword(`motdepasse${i}`),
+src/db.ts:126:      hashPassword(`motdepasse${i}`),
+src/db.ts:64:    const hash = `${salt}:${scryptSync(`motdepasse${i}`, salt, 32).toString('hex')}`;
+src/db.ts:72:    addUser.run(i, pick(names), `user${i}@miamzy.test`, `06 00 00 00 ${String(i).padStart(2, '0')}`, hashPassword(`motdepasse${
+src/db.ts:94:      hashPassword(`motdepasse${i}`),
+test/api.test.ts:141:  const res = await login('user1@miamzy.test', 'motdepasse1');
+test/api.test.ts:329:  const blocked = await login(email, 'motdepasse3');
+test/api.test.ts:336:  assert.ok(logs.every((l) => !l.includes('essai-') && !l.includes('motdepasse3')));
+test/api.test.ts:350:  assert.equal((await login('user4@miamzy.test', 'motdepasse4')).status, 200);
+test/api.test.ts:5:process.env.JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
+```
+
+Ce que l'historique contient, et pourquoi ce n'est plus un secret :
+
+- `motdepasse${i}` dans `src/db.ts`, et `motdepasse1`, `motdepasse3`, `motdepasse4`, `motdepasse5` dans les tests et les preuves des étapes 2 et 6 : les mots de passe du jeu de données depuis le TP 1, dont celui de l'admin (`user20`). Ils sont **changés** : une base neuve prend son mot de passe dans `SEED_PASSWORD`, et l'ancien est refusé (voir plus bas).
+- `test-secret-that-is-long-enough-for-hs256` : l'ancienne clé des tests, qui n'a jamais signé que des jetons d'une base en mémoire le temps de `npm test`. Les tests tirent maintenant une clé au hasard.
+- `etude-de-cas/bloc-2-securite.md` (branche `etude-de-cas`) : notre réponse à une étude de cas de la partie 1, qui cite le code fautif de l'énoncé. Ce n'est pas un secret du projet.
+- Les cinq jetons JWT des preuves des étapes 2 et 3 ont expiré 15 minutes après leur création ; la clé qui les a signés n'est ni dans le dépôt ni réutilisée.
+
+Dans l'état actuel du code, la même recherche ne trouve plus rien :
+
+```text
+$ git grep --cached -n -I -E "$P" -- src test .env.example README.md openapi.yaml package.json; echo "code de sortie : $?"
+code de sortie : 1
+```
+
+### La clé de signature et le mot de passe de la base ne sont nulle part dans le code
+
+La clé n'est lue que dans l'environnement ([src/tokens.ts](../../src/tokens.ts)) ; SQLite n'a pas de mot de passe, la base est un fichier ignoré par Git ; le mot de passe des comptes du jeu de données est lu dans l'environnement ([src/db.ts](../../src/db.ts)) :
+
+```ts
+const secret = process.env.JWT_SECRET ?? "";
+if (secret.length < 32)
+  throw new Error("JWT_SECRET must be set and at least 32 characters long");
+```
+
+```ts
+  const seedPassword = process.env.SEED_PASSWORD ?? "";
+  if (seedPassword.length < 12)
+    throw new Error(
+      "SEED_PASSWORD must be set and at least 12 characters long to seed an empty database",
+    );
+```
+
+### Le fichier de secrets est ignoré par Git, un fichier d'exemple sans valeurs est fourni
+
+```text
+$ cat .env.example
+JWT_SECRET=
+JWT_TTL_SECONDS=900
+SEED_PASSWORD=
+
+$ git check-ignore -v .env miamzy.db
+.gitignore:9:.env	.env
+.gitignore:4:*.db	miamzy.db
+
+$ git ls-files | grep -E "\.env|\.db"
+.env.example
+```
+
+### La clé de signature fait au moins 32 caractères aléatoires
+
+Elle est générée, jamais inventée (`openssl rand -base64 48`, ou l'équivalent `node` donné dans le [README](../../README.md)). Longueur de la clé de mon `.env`, sans l'afficher :
+
+```text
+$ node -e "const v=require('fs').readFileSync('.env','utf8').match(/^JWT_SECRET=(.*)$/m)[1].trim(); console.log(v.length, 'caractères,', Buffer.from(v,'base64').length, 'octets aléatoires')"
+64 caractères, 48 octets aléatoires
+```
+
+Avec une clé trop courte, le serveur refuse de démarrer :
+
+```text
+$ JWT_SECRET=court npm start
+
+> miamzy-api@1.0.0 start
+> node --env-file=.env src/server.ts
+
+file:///C:/Projects/Web-service-TP-1/src/tokens.ts:5
+  throw new Error("JWT_SECRET must be set and at least 32 characters long");
+        ^
+
+Error: JWT_SECRET must be set and at least 32 characters long
+
+Node.js v22.24.0
+code de sortie : 1
+```
+
+Sans `SEED_PASSWORD`, il refuse aussi de remplir une base vide :
+
+```text
+$ SEED_PASSWORD= DB_PATH=vide.db npm start
+
+> miamzy-api@1.0.0 start
+> node --env-file=.env src/server.ts
+
+file:///C:/Projects/Web-service-TP-1/src/db.ts:77
+    throw new Error(
+          ^
+
+Error: SEED_PASSWORD must be set and at least 12 characters long to seed an empty database
+
+Node.js v22.24.0
+code de sortie : 1
+```
+
+### L'ancien mot de passe admin ne fonctionne plus
+
+Base neuve créée par `npm start` avec ce `.env`. L'ancien mot de passe de l'admin, visible dans l'historique, est refusé ; `$SEED_PASSWORD` (lu dans `.env`, jamais affiché) est accepté :
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"user20@miamzy.test","password":"motdepasse20"}'
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 12:18:56 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 85
+
+{"error":{"code":"INVALID_CREDENTIALS","message":"E-mail ou mot de passe incorrect"}}
+
+$ curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:3000/v1/auth/login -H 'Content-Type: application/json' -d "{\"email\":\"user20@miamzy.test\",\"password\":\"$SEED_PASSWORD\"}"
+200
+```
+
+### Rejoué par `npm test`
+
+```text
+ok 30 - secrets : sans clé de signature assez longue ni mot de passe du jeu de données, le serveur ne démarre pas
+# tests 30
+# pass 30
+# fail 0
+```

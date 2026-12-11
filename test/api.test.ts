@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 
+const seedPassword = randomBytes(16).toString('hex');
 process.env.DB_PATH = ':memory:';
-process.env.JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
+process.env.JWT_SECRET = randomBytes(32).toString('hex');
+process.env.SEED_PASSWORD = seedPassword;
 const { app } = await import('../src/app.ts');
 const { db } = await import('../src/db.ts');
 const { signAccessToken } = await import('../src/tokens.ts');
@@ -138,7 +141,7 @@ const login = (email: string, password: string) =>
   raw('/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
 
 test('connexion : bons identifiants = 200 et un jeton HS256 de 15 min au plus', async () => {
-  const res = await login('user1@miamzy.test', 'motdepasse1');
+  const res = await login('user1@miamzy.test', seedPassword);
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.tokenType, 'Bearer');
@@ -326,14 +329,14 @@ test('force brute : après 5 échecs, 429 + Retry-After, même avec le bon mot d
 
   const statuses: number[] = [];
   for (let i = 0; i < 5; i++) statuses.push((await login(email, `essai-${i}`)).status);
-  const blocked = await login(email, 'motdepasse3');
+  const blocked = await login(email, seedPassword);
   assert.deepEqual([...statuses, blocked.status], [401, 401, 401, 401, 401, 429]);
   assert.ok(Number(blocked.headers.get('Retry-After')) > 0);
   assert.equal((await blocked.json()).error.code, 'TOO_MANY_LOGIN_ATTEMPTS');
 
   const logs = warn.mock.calls.map((call) => String(call.arguments[0]));
   assert.equal(logs.filter((l) => l.includes('"login_failed"')).length, 5);
-  assert.ok(logs.every((l) => !l.includes('essai-') && !l.includes('motdepasse3')));
+  assert.ok(logs.every((l) => !l.includes('essai-') && !l.includes(seedPassword)));
 });
 
 test('force brute : un e-mail inconnu se bloque pareil, et un succès remet le compteur à zéro', async (t) => {
@@ -347,7 +350,7 @@ test('force brute : un e-mail inconnu se bloque pareil, et un succès remet le c
   assert.deepEqual(await runSix('fantome@miamzy.test', 'mauvais'), [401, 401, 401, 401, 401, 429]);
 
   for (let i = 0; i < 4; i++) await login('user4@miamzy.test', 'mauvais');
-  assert.equal((await login('user4@miamzy.test', 'motdepasse4')).status, 200);
+  assert.equal((await login('user4@miamzy.test', seedPassword)).status, 200);
   assert.equal((await login('user4@miamzy.test', 'mauvais')).status, 401);
 });
 
@@ -449,4 +452,24 @@ test('recherche : une injection SQL ou un joker LIKE ne renvoie rien, la table e
   }
   assert.equal((await call('/v1/restaurants')).status, 422);
   assert.equal((await raw('/v1/restaurants?q=piz')).status, 401);
+});
+
+test('secrets : sans clé de signature assez longue ni mot de passe du jeu de données, le serveur ne démarre pas', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { JWT_SECRET: _key, SEED_PASSWORD: _seed, ...baseEnv } = process.env;
+  const start = (env: Record<string, string>) =>
+    spawnSync(process.execPath, ['--input-type=module', '-e', "await import('./src/app.ts')"], {
+      cwd: new URL('..', import.meta.url),
+      env: { ...baseEnv, DB_PATH: ':memory:', ...env },
+      encoding: 'utf8',
+    });
+  const valid = { JWT_SECRET: randomBytes(32).toString('hex'), SEED_PASSWORD: seedPassword };
+
+  assert.equal(start(valid).status, 0);
+  const shortKey = start({ ...valid, JWT_SECRET: 'a'.repeat(31) });
+  assert.notEqual(shortKey.status, 0);
+  assert.match(shortKey.stderr, /JWT_SECRET must be set and at least 32 characters long/);
+  const noSeedPassword = start({ JWT_SECRET: valid.JWT_SECRET });
+  assert.notEqual(noSeedPassword.status, 0);
+  assert.match(noSeedPassword.stderr, /SEED_PASSWORD must be set/);
 });
