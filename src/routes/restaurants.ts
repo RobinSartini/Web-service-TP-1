@@ -3,7 +3,7 @@ import * as q from "../queries.ts";
 import type { Dish } from "../queries.ts";
 import { fail, type Env } from "../http.ts";
 import { parseNewOrder, parseSearch } from "../validation.ts";
-import { getOrder } from "./orders.ts";
+import { getOrder, pageParams } from "./orders.ts";
 
 const PROMOS: Record<string, number> = { BIENVENUE10: 10 };
 const SEARCH_MAX = 20;
@@ -15,6 +15,37 @@ restaurants.get("/", (c) => {
   if ("error" in input)
     return fail(c, 422, input.error.code, input.error.message);
   return c.json({ data: q.searchRestaurants(input.q, SEARCH_MAX) });
+});
+
+restaurants.get("/:id{[0-9]+}/orders", (c) => {
+  const restaurantId = Number(c.req.param("id"));
+  const user = c.get("user");
+  if (user.role === "partner" && user.restaurantId !== restaurantId)
+    return fail(
+      c,
+      403,
+      "FORBIDDEN",
+      "Ce jeton ne donne accès qu'aux commandes de son restaurant",
+    );
+  if (!q.restaurantExists(restaurantId))
+    return fail(
+      c,
+      404,
+      "RESTAURANT_NOT_FOUND",
+      "Aucun restaurant avec cet identifiant",
+    );
+
+  const { limit, cursor } = pageParams(c);
+  const rows = q.listRestaurantOrders(restaurantId, cursor, limit);
+  return c.json({
+    data: rows.map((r) => ({
+      id: r.id,
+      status: r.status,
+      totalCents: r.total_cents,
+      createdAt: r.created_at,
+    })),
+    nextCursor: rows.length === limit ? rows[rows.length - 1].id : null,
+  });
 });
 
 restaurants.post("/:id{[0-9]+}/orders", async (c) => {

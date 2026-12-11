@@ -3,6 +3,7 @@ import { matchedRoutes } from "hono/route";
 import { fail, type Env } from "./http.ts";
 import { PERMISSIONS, type Role } from "./permissions.ts";
 import { readAccessToken } from "./tokens.ts";
+import { isPartnerTokenActive } from "./queries.ts";
 import { auth } from "./routes/auth.ts";
 import { orders } from "./routes/orders.ts";
 import { admin } from "./routes/admin.ts";
@@ -51,7 +52,7 @@ app.use("*", async (c, next) => {
     );
   }
   const user = await readAccessToken(header.slice("Bearer ".length));
-  if (!user) {
+  if (!user || (user.role === "partner" && !isPartnerTokenActive(user.id))) {
     c.header("WWW-Authenticate", 'Bearer error="invalid_token"');
     return fail(c, 401, "INVALID_TOKEN", "Jeton invalide ou expiré");
   }

@@ -956,3 +956,148 @@ ok 30 - secrets : sans clé de signature assez longue ni mot de passe du jeu de 
 # pass 30
 # fail 0
 ```
+
+## Étape 10 — Un jeton partenaire en lecture seule
+
+Jeton admin obtenu par `POST /v1/auth/login` avec `$SEED_PASSWORD` : `$T_ADMIN` (user20). Les jetons partenaires sont rangés dans `$T_PARTNER` et `$T_PARTNER2` ; ils valent 30 jours, ils sont donc remplacés par `<jeton masqué>` dans les réponses ci-dessous (`Content-Length` compte le jeton réel).
+
+### L'admin émet un jeton limité à la lecture des commandes du restaurant 5
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/admin/partner-tokens -H "Authorization: Bearer $T_ADMIN" -H 'Content-Type: application/json' -d '{"partner":"StatResto","restaurantId":5}'
+HTTP/1.1 201 Created
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 12:37:04 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 293
+
+{"id":1,"partner":"StatResto","restaurantId":5,"accessToken":"<jeton masqué>","tokenType":"Bearer","expiresIn":2592000}
+```
+
+Ce que dit le jeton : à qui (`restaurant_id`), quoi (`role: partner`, lecture des commandes et rien d'autre), combien de temps (`exp` - `iat` = 30 jours), et quel jeton révoquer (`sub`). Aucune donnée personnelle :
+
+```text
+$ node -e "console.log(Buffer.from(process.argv[1].split('.')[1], 'base64url').toString())" "$T_PARTNER"
+{"sub":"1","role":"partner","restaurant_id":5,"iat":1796992624,"exp":1799584624}
+```
+
+### Appel 1 — Lire les commandes de son restaurant : 200
+
+Sans aucune donnée sur les clients qui ont commandé :
+
+```http
+$ curl -s -i 'http://127.0.0.1:3000/v1/restaurants/5/orders?limit=3' -H "Authorization: Bearer $T_PARTNER"
+HTTP/1.1 200 OK
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 12:37:05 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 283
+
+{"data":[{"id":5,"status":"pending","totalCents":5709,"createdAt":"2026-11-06T19:38:51.075Z"},{"id":25,"status":"pending","totalCents":3891,"createdAt":"2026-11-06T22:58:51.075Z"},{"id":45,"status":"pending","totalCents":3806,"createdAt":"2026-11-07T02:18:51.075Z"}],"nextCursor":45}
+```
+
+### Appel 2 — Créer ou payer une commande : 403
+
+Le plat 21 et la commande 5 appartiennent bien au restaurant 5 du jeton :
+
+```text
+$ node -e "$SQL" 'SELECT restaurant_id, status FROM orders WHERE id = 5'
+5|pending
+$ node -e "$SQL" 'SELECT id, restaurant_id FROM dishes WHERE id = 21'
+21|5
+```
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/restaurants/5/orders -H "Authorization: Bearer $T_PARTNER" -H 'Content-Type: application/json' -d '{"items":[{"dishId":21,"quantity":1}]}'
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 12:37:05 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 91
+
+{"error":{"code":"FORBIDDEN","message":"Votre rôle ne permet pas d'utiliser cette route"}}
+```
+
+```http
+$ curl -s -i -X POST http://127.0.0.1:3000/v1/orders/5/payments -H "Authorization: Bearer $T_PARTNER" -H 'Idempotency-Key: 7c0e4b1a-0000-4000-8000-000000000010'
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 12:37:05 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 91
+
+{"error":{"code":"FORBIDDEN","message":"Votre rôle ne permet pas d'utiliser cette route"}}
+```
+
+### Appel 3 — Lire les commandes d'un autre restaurant : 403
+
+```http
+$ curl -s -i 'http://127.0.0.1:3000/v1/restaurants/6/orders?limit=3' -H "Authorization: Bearer $T_PARTNER"
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+Date: Fri, 11 Dec 2026 12:37:06 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+Content-Length: 102
+
+{"error":{"code":"FORBIDDEN","message":"Ce jeton ne donne accès qu'aux commandes de son restaurant"}}
+```
+
+### Retirer l'accès à un partenaire sans toucher aux autres
+
+Un second partenaire reçoit un jeton pour le restaurant 6 :
+
+```http
+$ curl -s -X POST http://127.0.0.1:3000/v1/admin/partner-tokens -H "Authorization: Bearer $T_ADMIN" -H 'Content-Type: application/json' -d '{"partner":"ChiffresPlus","restaurantId":6}'
+{"id":2,"partner":"ChiffresPlus","restaurantId":6,"accessToken":"<jeton masqué>","tokenType":"Bearer","expiresIn":2592000}
+```
+
+L'admin révoque le premier jeton :
+
+```http
+$ curl -s -i -X DELETE http://127.0.0.1:3000/v1/admin/partner-tokens/1 -H "Authorization: Bearer $T_ADMIN"
+HTTP/1.1 204 No Content
+Date: Fri, 11 Dec 2026 12:37:06 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+```
+
+Le premier partenaire est refusé dès l'appel suivant ; le second fonctionne toujours :
+
+```http
+$ curl -s -i 'http://127.0.0.1:3000/v1/restaurants/5/orders?limit=3' -H "Authorization: Bearer $T_PARTNER"
+HTTP/1.1 401 Unauthorized
+content-type: application/json
+www-authenticate: Bearer error="invalid_token"
+Content-Length: 72
+Date: Fri, 11 Dec 2026 12:37:06 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":{"code":"INVALID_TOKEN","message":"Jeton invalide ou expiré"}}
+
+$ curl -s -o /dev/null -w '%{http_code}\n' 'http://127.0.0.1:3000/v1/restaurants/6/orders?limit=3' -H "Authorization: Bearer $T_PARTNER2"
+200
+```
+
+```text
+$ node -e "$SQL" 'SELECT id, partner, restaurant_id, revoked_at IS NOT NULL AS revoked FROM partner_tokens'
+1|StatResto|5|1
+2|ChiffresPlus|6|0
+```
+
+### Les mêmes cas, rejoués par `npm test`
+
+```text
+ok 31 - partenaire : l'admin émet un jeton limité à la lecture des commandes d'un restaurant
+ok 32 - partenaire : 200 sur son restaurant sans donnée client, 403 sur un autre restaurant
+ok 33 - partenaire : créer, payer, livrer ou lire autre chose = 403, rien de modifié
+ok 34 - partenaire : révoquer un jeton coupe ce partenaire seulement, un jeton jamais émis est refusé
+# tests 34
+# pass 34
+# fail 0
+```

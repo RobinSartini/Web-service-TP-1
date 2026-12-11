@@ -32,12 +32,17 @@ export function getOrder(id: number, user: AuthUser) {
   };
 }
 
-export function listOrdersPage(c: Context<Env>) {
+export function pageParams(c: Context<Env>) {
   const limit = Math.min(
     Math.max(Number.parseInt(c.req.query("limit") ?? "") || PAGE_DEFAULT, 1),
     PAGE_MAX,
   );
   const cursor = Number.parseInt(c.req.query("cursor") ?? "") || 0;
+  return { limit, cursor };
+}
+
+export function listOrdersPage(c: Context<Env>) {
+  const { limit, cursor } = pageParams(c);
   const rows = q.listOrders(cursor, limit, c.get("user"));
   return c.json({
     data: rows.map((r) => ({

@@ -119,6 +119,62 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "429": { $ref: "#/components/responses/RateLimited" }
 
+  /admin/partner-tokens:
+    post:
+      summary: Émettre un jeton partenaire (admin)
+      description: |
+        Jeton JWT limité à la lecture des commandes d'un seul restaurant, valable 30 jours, révocable.
+        Il contient `sub` (identifiant du jeton), `role: partner`, `restaurant_id`, `iat` et `exp`.
+        Il n'est renvoyé qu'une fois : le serveur ne garde que son identifiant.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [partner, restaurantId]
+              properties:
+                partner: { type: string, minLength: 1, maxLength: 50, example: StatResto }
+                restaurantId: { type: integer, example: 5 }
+      responses:
+        "201":
+          description: Le jeton émis
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer, description: Identifiant du jeton, à donner pour le révoquer }
+                  partner: { type: string }
+                  restaurantId: { type: integer }
+                  accessToken: { type: string }
+                  tokenType: { type: string, enum: [Bearer] }
+                  expiresIn: { type: integer, example: 2592000 }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422":
+          description: "INVALID_PARTNER, INVALID_RESTAURANT"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /admin/partner-tokens/{id}:
+    delete:
+      summary: Révoquer un jeton partenaire (admin)
+      description: Le jeton est refusé (401 INVALID_TOKEN) dès la requête suivante ; les autres jetons partenaires ne changent pas. Révoquer deux fois renvoie 204.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "204":
+          description: Jeton révoqué
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: "PARTNER_TOKEN_NOT_FOUND : aucun jeton partenaire avec cet identifiant"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
   /restaurants:
     get:
       summary: Chercher des restaurants par nom
@@ -152,6 +208,39 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
 
   /restaurants/{id}/orders:
+    get:
+      summary: Lister les commandes d'un restaurant (partenaire ou admin)
+      description: |
+        Pour un jeton partenaire, seulement le restaurant inscrit dans le jeton : un autre restaurant renvoie 403.
+        Aucune donnée sur le client qui a commandé.
+      parameters:
+        - $ref: "#/components/parameters/Id"
+        - name: limit
+          in: query
+          schema: { type: integer, default: 20, minimum: 1, maximum: 100 }
+        - name: cursor
+          in: query
+          schema: { type: integer }
+      responses:
+        "200":
+          description: Une page de commandes du restaurant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, nextCursor]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/RestaurantOrder" }
+                  nextCursor: { type: integer, nullable: true }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: "RESTAURANT_NOT_FOUND : aucun restaurant avec cet identifiant (admin)"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
     post:
       summary: Créer une commande dans un restaurant
       description: |
@@ -417,7 +506,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: "Sans jeton : 401 UNAUTHENTICATED. Jeton invalide, modifié ou expiré : 401 INVALID_TOKEN."
+      description: "Jeton d'un utilisateur (`POST /auth/login`, 15 min) ou d'un partenaire (`POST /admin/partner-tokens`, 30 jours, lecture des commandes d'un restaurant). Sans jeton : 401 UNAUTHENTICATED. Jeton invalide, modifié, expiré ou révoqué : 401 INVALID_TOKEN."
 
   parameters:
     Id:
@@ -469,6 +558,16 @@ components:
         id: { type: integer, example: 1 }
         name: { type: string, example: Pizzeria Napoli }
         city: { type: string, example: Nantes }
+
+    RestaurantOrder:
+      type: object
+      description: Une commande vue par un partenaire, sans le client
+      required: [id, status, totalCents, createdAt]
+      properties:
+        id: { type: integer, example: 5 }
+        status: { type: string, enum: [pending, paid, delivered] }
+        totalCents: { type: integer, example: 2490 }
+        createdAt: { type: string, format: date-time }
 
     OrderSummary:
       type: object

@@ -140,6 +140,23 @@ export function parseStatusUpdate(
   return { status: status as (typeof ORDER_STATUSES)[number] };
 }
 
+export function parseNewPartnerToken(
+  body: unknown,
+): Result<{ partner: string; restaurantId: number }> {
+  const { partner, restaurantId } = obj(body);
+  if (typeof partner !== "string" || !partner.trim() || partner.length > 50)
+    return invalid(
+      "INVALID_PARTNER",
+      "partner doit être une chaîne de 1 à 50 caractères",
+    );
+  if (!Number.isInteger(restaurantId) || (restaurantId as number) < 1)
+    return invalid(
+      "INVALID_RESTAURANT",
+      "restaurantId doit être l'identifiant d'un restaurant",
+    );
+  return { partner: partner.trim(), restaurantId: restaurantId as number };
+}
+
 export function parseSearch(q: unknown): Result<{ q: string }> {
   const text = typeof q === "string" ? q.trim() : "";
   if (!text || text.length > 50)

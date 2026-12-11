@@ -63,6 +63,22 @@ export function listOrders(cursor: number, limit: number, user: AuthUser) {
     .all(cursor, ...params, limit);
 }
 
+export const listRestaurantOrders = (
+  restaurantId: number,
+  cursor: number,
+  limit: number,
+) =>
+  db
+    .prepare(
+      "SELECT id, status, total_cents, created_at FROM orders WHERE restaurant_id = ? AND id > ? ORDER BY id LIMIT ?",
+    )
+    .all(restaurantId, cursor, limit) as {
+    id: number;
+    status: string;
+    total_cents: number;
+    created_at: string;
+  }[];
+
 export const searchRestaurants = (name: string, limit: number) =>
   db
     .prepare(
@@ -201,3 +217,24 @@ export const findCredentials = (email: string) =>
 // Conditional update: the status check and the write happen in one statement, so two couriers cannot race.
 export const markDelivered = (id: number) =>
   db.prepare("UPDATE orders SET status = 'delivered' WHERE id = ? AND status = 'paid'").run(id).changes === 1;
+
+export const insertPartnerToken = (partner: string, restaurantId: number) =>
+  Number(
+    db
+      .prepare(
+        "INSERT INTO partner_tokens (partner, restaurant_id, created_at) VALUES (?, ?, ?)",
+      )
+      .run(partner, restaurantId, new Date().toISOString()).lastInsertRowid,
+  );
+
+export const revokePartnerToken = (id: number) =>
+  db
+    .prepare(
+      "UPDATE partner_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?",
+    )
+    .run(new Date().toISOString(), id).changes === 1;
+
+export const isPartnerTokenActive = (id: number) =>
+  !!db
+    .prepare("SELECT 1 FROM partner_tokens WHERE id = ? AND revoked_at IS NULL")
+    .get(id);

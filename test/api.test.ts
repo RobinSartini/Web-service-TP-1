@@ -473,3 +473,105 @@ test('secrets : sans clé de signature assez longue ni mot de passe du jeu de do
   assert.notEqual(noSeedPassword.status, 0);
   assert.match(noSeedPassword.stderr, /SEED_PASSWORD must be set/);
 });
+
+const adminToken = await signAccessToken({ id: 20, role: 'admin' });
+const issuePartnerToken = (body: unknown, token = adminToken) =>
+  raw('/v1/admin/partner-tokens', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const asPartner = (token: string, path: string, init: RequestInit = {}) =>
+  raw(path, { ...init, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(init.headers as Record<string, string>) } });
+
+test('partenaire : l\'admin émet un jeton limité à la lecture des commandes d\'un restaurant', async () => {
+  const res = await issuePartnerToken({ partner: 'StatResto', restaurantId: 5, role: 'admin' });
+  assert.equal(res.status, 201);
+  const body = await res.json();
+  assert.deepEqual(Object.keys(body).sort(), ['accessToken', 'expiresIn', 'id', 'partner', 'restaurantId', 'tokenType']);
+  const claims = JSON.parse(Buffer.from(body.accessToken.split('.')[1], 'base64url').toString());
+  assert.deepEqual(Object.keys(claims).sort(), ['exp', 'iat', 'restaurant_id', 'role', 'sub']);
+  assert.deepEqual([claims.sub, claims.role, claims.restaurant_id], [String(body.id), 'partner', 5]);
+  assert.equal(claims.exp - claims.iat, 30 * 24 * 3600);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM partner_tokens WHERE id = ? AND revoked_at IS NULL').get(body.id)?.n, 1);
+
+  for (const bad of [{ restaurantId: 5 }, { partner: '', restaurantId: 5 }, { partner: 'X', restaurantId: '5' }, { partner: 'X', restaurantId: 999 }]) {
+    assert.equal((await issuePartnerToken(bad)).status, 422, JSON.stringify(bad));
+  }
+  for (const role of ['client', 'livreur'] as const) {
+    const res = await issuePartnerToken({ partner: 'X', restaurantId: 5 }, await signAccessToken({ id: role === 'client' ? 1 : 19, role }));
+    assert.equal(res.status, 403);
+  }
+});
+
+test('partenaire : 200 sur son restaurant sans donnée client, 403 sur un autre restaurant', async () => {
+  const { accessToken } = await (await issuePartnerToken({ partner: 'StatResto', restaurantId: 5 })).json();
+
+  const own = await asPartner(accessToken, '/v1/restaurants/5/orders?limit=100');
+  assert.equal(own.status, 200);
+  const page = await own.json();
+  assert.equal(page.data.length, 100);
+  assert.deepEqual(Object.keys(page.data[0]).sort(), ['createdAt', 'id', 'status', 'totalCents']);
+  const ids = page.data.map((o: { id: number }) => o.id);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM orders WHERE id IN (SELECT value FROM json_each(?)) AND restaurant_id = 5').get(JSON.stringify(ids))?.n, ids.length);
+  const next = await (await asPartner(accessToken, `/v1/restaurants/5/orders?cursor=${page.nextCursor}`)).json();
+  assert.ok(next.data[0].id > ids.at(-1));
+
+  for (const other of [6, 999]) {
+    const res = await asPartner(accessToken, `/v1/restaurants/${other}/orders`);
+    assert.equal(res.status, 403, String(other));
+    assert.equal((await res.json()).error.code, 'FORBIDDEN');
+  }
+
+  const asAdmin = await asPartner(adminToken, '/v1/restaurants/6/orders');
+  assert.equal(asAdmin.status, 200);
+  for (const [id, role] of [[1, 'client'], [19, 'livreur']] as const) {
+    assert.equal((await asPartner(await signAccessToken({ id, role }), '/v1/restaurants/5/orders')).status, 403);
+  }
+});
+
+test('partenaire : créer, payer, livrer ou lire autre chose = 403, rien de modifié', async () => {
+  const issued = await (await issuePartnerToken({ partner: 'StatResto', restaurantId: 5 })).json();
+  const t = issued.accessToken;
+  const order = db.prepare("SELECT id FROM orders WHERE restaurant_id = 5 AND status = 'pending' LIMIT 1").get() as { id: number };
+  const countRows = () => db.prepare('SELECT (SELECT COUNT(*) FROM orders) + (SELECT COUNT(*) FROM payments) + (SELECT COUNT(*) FROM partner_tokens) AS n').get()?.n;
+  const before = countRows();
+
+  const attempts: [string, string, unknown?][] = [
+    ['POST', '/v1/restaurants/5/orders', { items: [{ dishId: dishOf(5).id, quantity: 1 }] }],
+    ['POST', `/v1/orders/${order.id}/payments`],
+    ['PATCH', `/v1/orders/${order.id}`, { status: 'delivered' }],
+    ['GET', '/v1/orders'],
+    ['GET', `/v1/orders/${order.id}`],
+    ['GET', `/v1/users/${issued.id}`],
+    ['PATCH', `/v1/users/${issued.id}`, { firstName: 'Pirate' }],
+    ['GET', '/v1/admin/orders'],
+    ['POST', '/v1/admin/partner-tokens', { partner: 'Moi', restaurantId: 6 }],
+    ['DELETE', `/v1/admin/partner-tokens/${issued.id}`],
+  ];
+  for (const [method, path, body] of attempts) {
+    const res = await asPartner(t, path, { method, headers: { 'Idempotency-Key': `partenaire-${path}` }, body: body === undefined ? undefined : JSON.stringify(body) });
+    assert.equal(res.status, 403, `${method} ${path}`);
+  }
+  assert.equal(countRows(), before);
+  assert.equal((db.prepare('SELECT status FROM orders WHERE id = ?').get(order.id) as { status: string }).status, 'pending');
+});
+
+test('partenaire : révoquer un jeton coupe ce partenaire seulement, un jeton jamais émis est refusé', async () => {
+  const a = await (await issuePartnerToken({ partner: 'StatResto', restaurantId: 5 })).json();
+  const b = await (await issuePartnerToken({ partner: 'ChiffresPlus', restaurantId: 6 })).json();
+  assert.equal((await asPartner(a.accessToken, '/v1/restaurants/5/orders')).status, 200);
+
+  const revoke = (id: number, token = adminToken) => raw(`/v1/admin/partner-tokens/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+  const revoked = await revoke(a.id);
+  assert.equal(revoked.status, 204);
+  assert.equal((await revoke(a.id)).status, 204);
+  assert.equal((await revoke(999999)).status, 404);
+  assert.equal((await revoke(b.id, clientToken)).status, 403);
+
+  const refused = await asPartner(a.accessToken, '/v1/restaurants/5/orders');
+  assert.equal(refused.status, 401);
+  assert.equal((await refused.json()).error.code, 'INVALID_TOKEN');
+  assert.equal((await asPartner(b.accessToken, '/v1/restaurants/6/orders')).status, 200);
+
+  const { sign } = await import('hono/jwt');
+  const now = Math.floor(Date.now() / 1000);
+  const neverIssued = await sign({ sub: '999999', role: 'partner', restaurant_id: 5, iat: now, exp: now + 60 }, process.env.JWT_SECRET ?? '', 'HS256');
+  assert.equal((await asPartner(neverIssued, '/v1/restaurants/5/orders')).status, 401);
+});

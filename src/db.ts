@@ -48,6 +48,13 @@ db.exec(`
     amount_cents INTEGER NOT NULL,
     created_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS partner_tokens (
+    id INTEGER PRIMARY KEY,
+    partner TEXT NOT NULL,
+    restaurant_id INTEGER NOT NULL REFERENCES restaurants(id),
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+  );
 `);
 
 if (!db.prepare("SELECT 1 FROM users LIMIT 1").get()) seed();
